@@ -30,10 +30,28 @@ The signed-in maintainer workflow for Omnimizo uses CI as the build and test run
 
 ## Repository layout
 
-- `src/app.rs` — eframe application and UI entry point
+- `src/app.rs` — application orchestration and the Phase 1 status window
+- `src/runtime/` — per-user paths, local rolling logs, single-instance mutex
+- `src/platform/` — Windows build detection, compatibility classification, native dialogs
+- `src/config/` — versioned JSON schema, migrations, atomic store and recovery
+- `src/features/` — feature catalog, registry, lifecycle contract, runtime states
+- `src/error.rs` — application and configuration errors
 - `.github/workflows/ci.yml` — Windows CI and artifact upload
 - `docs/superpowers/specs/` — approved design
 - `docs/superpowers/plans/` — implementation plans
+
+## Phase 1 foundation
+
+- First run creates `%APPDATA%\Omnimizo\config.json`; logs are written under
+  `%LOCALAPPDATA%\Omnimizo\logs`.
+- Configuration is validated and migrated on load. Corrupt files are quarantined and
+  recovered from the last valid backup, or reset to defaults if no valid backup exists.
+  Unsupported features can never be enabled by an edited config file.
+- Windows 11 24H2 (26100) and 25H2 (26200) are the tested baselines; newer builds start
+  with a "feature checks required" note, and older builds or non-x64 targets are reported
+  as unsupported.
+- The catalog is in place and every feature is honestly shown as unavailable until its
+  native backend is implemented. The status window lists these entries and their reasons.
 
 ## Roadmap
 

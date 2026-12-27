@@ -1,0 +1,16 @@
+//! Windows integration boundaries.
+//!
+//! All OS-specific detection and modification code lives under this module. UI code must
+//! not call Win32 APIs directly. Unsafe FFI is confined to this module tree and to
+//! `runtime::instance`; every unsafe block carries a safety comment.
+
+#![allow(unsafe_code)]
+
+pub mod compatibility;
+pub mod dialogs;
+
+pub use compatibility::{
+    BUILD_24H2, BUILD_25H2, CompatibilityReport, SupportTier, WindowsVersion, classify,
+    detect_compatibility,
+};
+pub use dialogs::show_error;
