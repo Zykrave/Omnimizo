@@ -50,7 +50,7 @@ impl LoadStatus {
 }
 
 /// Result of loading configuration. Loading always yields a usable configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LoadOutcome {
     /// Usable configuration, either loaded, recovered, migrated, or default.
     pub config: AppConfig,

@@ -189,7 +189,6 @@ pub fn detect_compatibility() -> CompatibilityReport {
 
 #[cfg(windows)]
 fn read_windows_version() -> Option<WindowsVersion> {
-    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RegGetValueW};
     use windows::core::{PCWSTR, w};
 
     const KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
