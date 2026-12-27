@@ -409,13 +409,14 @@ impl FeatureRegistry {
                 }
             };
 
-            if settings_ok && stored.enabled {
-                if let Err(error) = self.set_enabled(&id, true, host) {
-                    issues.push(FeatureIssue {
-                        feature_id: id.clone(),
-                        message: error.to_string(),
-                    });
-                }
+            if settings_ok
+                && stored.enabled
+                && let Err(error) = self.set_enabled(&id, true, host)
+            {
+                issues.push(FeatureIssue {
+                    feature_id: id.clone(),
+                    message: error.to_string(),
+                });
             }
         }
 
@@ -429,7 +430,7 @@ impl FeatureRegistry {
             let id = entry.metadata.id.as_str();
             let existing = config.features.contains_key(id);
             let desired = entry.state.desired_enabled();
-            let modified = &entry.settings != &entry.default_settings;
+            let modified = entry.settings != entry.default_settings;
 
             if existing || desired || entry.state.is_error() || modified {
                 config.features.insert(

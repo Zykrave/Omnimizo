@@ -568,8 +568,10 @@ mod tests {
     fn save_rejects_invalid_config_without_creating_files() {
         let dir = TempDir::new("invalid-save");
         let store = ConfigStore::new(dir.path().join("config.json"));
-        let mut config = AppConfig::default();
-        config.schema_version = 0;
+        let config = AppConfig {
+            schema_version: 0,
+            ..AppConfig::default()
+        };
 
         assert!(store.save(&config).is_err());
         assert!(file_names(dir.path()).is_empty());

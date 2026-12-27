@@ -49,12 +49,10 @@ impl Startup {
         }
 
         let should_save = outcome.status != LoadStatus::Loaded || !issues.is_empty();
-        if should_save {
-            if let Err(error) = store.save(&config) {
-                let message = format!("Could not save the repaired configuration: {error}");
-                tracing::error!(%error, "failed to save configuration");
-                warnings.push(message);
-            }
+        if should_save && let Err(error) = store.save(&config) {
+            let message = format!("Could not save the repaired configuration: {error}");
+            tracing::error!(%error, "failed to save configuration");
+            warnings.push(message);
         }
 
         Self {
