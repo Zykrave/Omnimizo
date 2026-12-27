@@ -1,0 +1,29 @@
+[package]
+name = "omnimizo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+description = "Native Windows 11 taskbar and shell customization"
+publish = false
+
+[lib]
+name = "omnimizo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "omnimizo"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.38.1", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = "symbols"
