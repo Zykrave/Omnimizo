@@ -1,0 +1,661 @@
+//! Appearance settings, configuration transfer, and system diagnostics pages.
+
+use std::path::Path;
+
+use eframe::egui::{self, CornerRadius, Frame, Label, Margin, RichText, Stroke, Ui};
+
+use super::widgets;
+use super::{Action, NoticeKind, UiState, UiView};
+use crate::config::{ThemeMode, export_to_path, import_from_path, parse_import, to_json_string};
+use crate::theme::{ACCENT_PRESETS, DEFAULT_ACCENT, Palette, accent_rgb};
+
+/// Appearance and configuration transfer settings.
+pub(super) fn show(
+    ui: &mut Ui,
+    palette: Palette,
+    state: &mut UiState,
+    view: &UiView<'_>,
+) -> Option<Action> {
+    let mut action = None;
+    widgets::page_heading(
+        ui,
+        palette,
+        "Settings",
+        "Personalize Omnimizo and manage your configuration.",
+    );
+    appearance_card(ui, palette, state);
+    ui.add_space(14.0);
+    configuration_card(ui, palette, state, view, &mut action);
+    ui.add_space(14.0);
+    transfer_card(ui, palette, state, &mut action);
+    action
+}
+
+fn appearance_card(ui: &mut Ui, palette: Palette, state: &mut UiState) {
+    widgets::section_label(ui, palette, "Appearance");
+    ui.add_space(4.0);
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Theme")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(2.0);
+        ui.add(
+            Label::new(
+                RichText::new("Choose a fixed palette or follow the Windows app theme.")
+                    .size(12.0)
+                    .color(palette.secondary),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for mode in ThemeMode::ALL {
+                let selected = state.config.ui.theme == mode;
+                if widgets::small_button(ui, palette, mode.label(), selected).clicked() {
+                    state.set_theme(mode);
+                }
+            }
+        });
+
+        ui.add_space(14.0);
+        ui.label(
+            RichText::new("Accent color")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("Used for highlights, switches, and selected controls.")
+                .size(12.0)
+                .color(palette.secondary),
+        );
+        ui.add_space(6.0);
+        let current = accent_rgb(state.config.ui.accent);
+        ui.horizontal_wrapped(|ui| {
+            for preset in ACCENT_PRESETS {
+                let selected = current == preset.rgb;
+                let response = widgets::accent_swatch(ui, palette, preset.rgb, selected)
+                    .on_hover_text(format!(
+                        "{} (#{:02X}{:02X}{:02X})",
+                        preset.name, preset.rgb[0], preset.rgb[1], preset.rgb[2]
+                    ));
+                if response.clicked() {
+                    let accent = if preset.rgb == DEFAULT_ACCENT {
+                        None
+                    } else {
+                        Some(preset.rgb)
+                    };
+                    state.set_accent(accent);
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let mut rgb = accent_rgb(state.config.ui.accent);
+            ui.label(RichText::new("Custom color").size(12.0).color(palette.text));
+            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                state.set_accent(Some(rgb));
+            }
+            ui.label(
+                RichText::new(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]))
+                    .size(11.0)
+                    .monospace()
+                    .color(palette.secondary),
+            );
+        });
+
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::secondary_button(ui, palette, "Reset appearance").clicked() {
+                state.reset_appearance();
+                state.set_notice(NoticeKind::Success, "Appearance reset to defaults.");
+            }
+            ui.label(
+                RichText::new(format!(
+                    "Active theme: {} · Accent: #{:02X}{:02X}{:02X}",
+                    state.config.ui.theme.label(),
+                    current[0],
+                    current[1],
+                    current[2]
+                ))
+                .size(11.0)
+                .color(palette.secondary),
+            );
+        });
+    });
+}
+
+fn configuration_card(
+    ui: &mut Ui,
+    palette: Palette,
+    state: &mut UiState,
+    view: &UiView<'_>,
+    action: &mut Option<Action>,
+) {
+    widgets::section_label(ui, palette, "Configuration");
+    ui.add_space(4.0);
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Files")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(2.0);
+        ui.add(
+            Label::new(
+                RichText::new(
+                    "Omnimizo stores per-user configuration in Roaming AppData and keeps a last-valid backup beside it.",
+                )
+                .size(12.0)
+                .color(palette.secondary),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+        path_row(
+            ui,
+            palette,
+            "Configuration file",
+            &view.paths.config_file().display().to_string(),
+        );
+        path_row(
+            ui,
+            palette,
+            "Last valid backup",
+            &view.paths.backup_file().display().to_string(),
+        );
+        path_row(
+            ui,
+            palette,
+            "Diagnostic logs",
+            &view.paths.log_dir().display().to_string(),
+        );
+
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::primary_button(ui, palette, "Save now").clicked() {
+                *action = Some(Action::SaveNow);
+            }
+            let status = if state.save_error.is_some() {
+                "The last save failed. Your changes are still in memory; use Save now to retry."
+            } else if state.dirty {
+                "Changes are saved automatically after a short pause."
+            } else {
+                "Everything is saved."
+            };
+            ui.label(
+                RichText::new(status)
+                    .size(12.0)
+                    .color(palette.secondary),
+            );
+        });
+    });
+}
+
+fn transfer_card(ui: &mut Ui, palette: Palette, state: &mut UiState, action: &mut Option<Action>) {
+    widgets::section_label(ui, palette, "Export and import");
+    ui.add_space(4.0);
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Export")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(2.0);
+        ui.add(
+            Label::new(
+                RichText::new(
+                    "Create a portable snapshot of appearance settings, favorites, and feature configuration. Exporting to an existing file replaces it.",
+                )
+                .size(12.0)
+                .color(palette.secondary),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::primary_button(ui, palette, "Copy JSON to clipboard").clicked() {
+                match to_json_string(&state.config) {
+                    Ok(json) => {
+                        ui.ctx().copy_text(json);
+                        state.set_notice(
+                            NoticeKind::Success,
+                            "Configuration JSON copied to the clipboard.",
+                        );
+                    }
+                    Err(error) => state.set_notice(
+                        NoticeKind::Error,
+                        format!("Could not export the configuration: {error}"),
+                    ),
+                }
+            }
+            if widgets::secondary_button(ui, palette, "Show JSON in the text box").clicked() {
+                match to_json_string(&state.config) {
+                    Ok(json) => {
+                        state.import_text = json;
+                        state.set_notice(
+                            NoticeKind::Info,
+                            "Current configuration placed in the import text box.",
+                        );
+                    }
+                    Err(error) => state.set_notice(
+                        NoticeKind::Error,
+                        format!("Could not export the configuration: {error}"),
+                    ),
+                }
+            }
+        });
+
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new("File path")
+                .size(12.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(3.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut state.import_path)
+                .desired_width(ui.available_width())
+                .frame(text_input_frame(palette)),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::secondary_button(ui, palette, "Export to file").clicked() {
+                let path = state.import_path.trim().to_owned();
+                if path.is_empty() {
+                    state.set_notice(NoticeKind::Error, "Enter a file path before exporting.");
+                } else {
+                    match export_to_path(Path::new(&path), &state.config) {
+                        Ok(()) => state.set_notice(
+                            NoticeKind::Success,
+                            format!("Exported configuration to {path}."),
+                        ),
+                        Err(error) => state.set_notice(
+                            NoticeKind::Error,
+                            format!("Export failed: {error}"),
+                        ),
+                    }
+                }
+            }
+            if widgets::secondary_button(ui, palette, "Import from file").clicked() {
+                let path = state.import_path.trim().to_owned();
+                if path.is_empty() {
+                    state.set_notice(NoticeKind::Error, "Enter a file path before importing.");
+                } else {
+                    match import_from_path(Path::new(&path)) {
+                        Ok(config) => *action = Some(Action::ApplyImported(config)),
+                        Err(error) => state.set_notice(
+                            NoticeKind::Error,
+                            format!("Import failed: {error}"),
+                        ),
+                    }
+                }
+            }
+        });
+
+        ui.add_space(16.0);
+        ui.label(
+            RichText::new("Import from text")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(2.0);
+        ui.add(
+            Label::new(
+                RichText::new(
+                    "Paste exported JSON and apply it. Older schema versions are migrated automatically; unsupported enabled features are turned off and reported.",
+                )
+                .size(12.0)
+                .color(palette.secondary),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut state.import_text)
+                .desired_rows(6)
+                .desired_width(ui.available_width())
+                .hint_text("Paste an Omnimizo export here...")
+                .font(egui::TextStyle::Monospace)
+                .frame(text_input_frame(palette)),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::primary_button(ui, palette, "Apply pasted JSON").clicked() {
+                let text = state.import_text.trim();
+                if text.is_empty() {
+                    state.set_notice(
+                        NoticeKind::Error,
+                        "Paste exported JSON into the text box first.",
+                    );
+                } else {
+                    match parse_import(text) {
+                        Ok(config) => *action = Some(Action::ApplyImported(config)),
+                        Err(error) => state.set_notice(
+                            NoticeKind::Error,
+                            format!("Import failed: {error}"),
+                        ),
+                    }
+                }
+            }
+            if widgets::secondary_button(ui, palette, "Clear text").clicked() {
+                state.import_text.clear();
+            }
+        });
+    });
+}
+
+fn text_input_frame(palette: Palette) -> Frame {
+    Frame::new()
+        .fill(palette.elevated)
+        .stroke(Stroke::new(1.0, palette.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(10, 8))
+}
+
+fn path_row(ui: &mut Ui, palette: Palette, label: &str, value: &str) {
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(label)
+            .size(11.0)
+            .strong()
+            .color(palette.secondary),
+    );
+    ui.add(
+        Label::new(
+            RichText::new(value)
+                .size(11.0)
+                .monospace()
+                .color(palette.text),
+        )
+        .wrap(),
+    );
+}
+
+/// Compatibility, configuration health, and feature runtime details.
+pub(super) fn show_diagnostics(
+    ui: &mut Ui,
+    palette: Palette,
+    state: &UiState,
+    view: &UiView<'_>,
+) -> Option<Action> {
+    widgets::page_heading(
+        ui,
+        palette,
+        "System and diagnostics",
+        "Compatibility, configuration health, and feature status for this machine.",
+    );
+    compatibility_card(ui, palette, view);
+    ui.add_space(12.0);
+    feature_summary_card(ui, palette, view);
+    ui.add_space(12.0);
+    configuration_health_card(ui, palette, state, view);
+    ui.add_space(12.0);
+    active_features_card(ui, palette, view);
+    None
+}
+
+fn compatibility_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>) {
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("This PC")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let color = if view.compatibility.is_supported() {
+                palette.success
+            } else {
+                palette.danger
+            };
+            widgets::pill(
+                ui,
+                view.compatibility.tier.label(),
+                color,
+                widgets::with_alpha(color, 32),
+            );
+            ui.label(
+                RichText::new(view.compatibility.environment_label())
+                    .size(13.0)
+                    .color(palette.text),
+            );
+        });
+        ui.add_space(6.0);
+        ui.add(
+            Label::new(
+                RichText::new(view.compatibility.tier.detail())
+                    .size(12.0)
+                    .color(palette.secondary),
+            )
+            .wrap(),
+        );
+    });
+}
+
+fn feature_summary_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>) {
+    let errors = view
+        .registry
+        .iter()
+        .filter(|entry| entry.state().is_error())
+        .count();
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Features")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            widgets::pill(
+                ui,
+                format!("{} in catalog", view.registry.len()),
+                palette.text,
+                palette.elevated,
+            );
+            widgets::pill(
+                ui,
+                format!("{} available", view.registry.operational_count()),
+                palette.success,
+                widgets::with_alpha(palette.success, 32),
+            );
+            widgets::pill(
+                ui,
+                format!("{} enabled", view.registry.enabled_count()),
+                palette.accent,
+                widgets::with_alpha(palette.accent, 32),
+            );
+            widgets::pill(
+                ui,
+                format!("{} unavailable", view.registry.unavailable_count()),
+                palette.secondary,
+                palette.elevated,
+            );
+            if errors > 0 {
+                widgets::pill(
+                    ui,
+                    format!("{errors} error{}", if errors == 1 { "" } else { "s" }),
+                    palette.danger,
+                    widgets::with_alpha(palette.danger, 32),
+                );
+            }
+        });
+        ui.add_space(6.0);
+        if view.registry.operational_count() == 0 {
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "This build has no shell modification backends attached yet. Every catalog feature is listed so you can inspect it, but unavailable controls stay disabled instead of pretending to work.",
+                    )
+                    .size(12.0)
+                    .color(palette.secondary),
+                )
+                .wrap(),
+            );
+        } else {
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "A feature counts as available only when a real backend is attached and compatibility checks pass. Anything else is shown with its reason and disabled.",
+                    )
+                    .size(12.0)
+                    .color(palette.secondary),
+                )
+                .wrap(),
+            );
+        }
+    });
+}
+
+fn configuration_health_card(ui: &mut Ui, palette: Palette, state: &UiState, view: &UiView<'_>) {
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Configuration health")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(4.0);
+        match view.load_status.message() {
+            Some(message) => {
+                ui.add(Label::new(RichText::new(message).size(12.0).color(palette.warning)).wrap());
+            }
+            None => {
+                ui.label(
+                    RichText::new("Configuration loaded normally.")
+                        .size(12.0)
+                        .color(palette.secondary),
+                );
+            }
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "Schema version {} · Omnimizo {}",
+                state.config.schema_version,
+                env!("CARGO_PKG_VERSION")
+            ))
+            .size(11.0)
+            .color(palette.secondary),
+        );
+
+        if !view.warnings.is_empty() {
+            ui.add_space(8.0);
+            widgets::section_label(ui, palette, "Startup warnings");
+            for warning in view.warnings {
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("- {warning}"))
+                            .size(12.0)
+                            .color(palette.text),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+        if !view.issues.is_empty() {
+            ui.add_space(8.0);
+            widgets::section_label(ui, palette, "Configuration issues");
+            for issue in view.issues {
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("- {}: {}", issue.feature_id, issue.message))
+                            .size(12.0)
+                            .color(palette.text),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+
+        ui.add_space(10.0);
+        path_row(
+            ui,
+            palette,
+            "Configuration file",
+            &view.paths.config_file().display().to_string(),
+        );
+        path_row(
+            ui,
+            palette,
+            "Last valid backup",
+            &view.paths.backup_file().display().to_string(),
+        );
+        path_row(
+            ui,
+            palette,
+            "Diagnostic logs",
+            &view.paths.log_dir().display().to_string(),
+        );
+    });
+}
+
+fn active_features_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>) {
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Feature runtime state")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(4.0);
+        let mut any = false;
+        for entry in view.registry.iter() {
+            let feature_state = entry.state();
+            if !feature_state.is_enabled() && !feature_state.is_error() {
+                continue;
+            }
+            any = true;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(entry.metadata().name.as_str())
+                        .size(12.0)
+                        .strong()
+                        .color(palette.text),
+                );
+                ui.label(
+                    RichText::new(feature_state.label())
+                        .size(12.0)
+                        .color(palette.secondary),
+                );
+                if let Some(message) = feature_state.error_message() {
+                    ui.label(
+                        RichText::new(message)
+                            .size(12.0)
+                            .color(palette.danger),
+                    );
+                }
+            });
+        }
+        if !any {
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "No features are currently enabled or waiting for recovery. Enabled features are restored automatically when Omnimizo exits.",
+                    )
+                    .size(12.0)
+                    .color(palette.secondary),
+                )
+                .wrap(),
+            );
+        }
+    });
+}

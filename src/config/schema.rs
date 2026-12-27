@@ -1,6 +1,6 @@
 //! Versioned configuration schema and migrations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -9,13 +9,55 @@ use crate::error::ConfigError;
 use crate::features::FeatureId;
 
 /// Schema version written by this build.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+/// Theme preference persisted in the user's configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    /// Follow the Windows app theme.
+    System,
+    /// Always use the light palette.
+    Light,
+    /// Always use the dark palette.
+    #[default]
+    Dark,
+}
+
+impl ThemeMode {
+    /// Every mode in display order.
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    /// Display label used by settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
+/// Interface preferences persisted alongside feature configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Light, dark, or follow-system theme.
+    pub theme: ThemeMode,
+    /// Optional custom accent colour as sRGB bytes. `None` uses the default coral.
+    pub accent: Option<[u8; 3]>,
+    /// Feature IDs marked as favorites.
+    pub favorites: BTreeSet<String>,
+}
 
 /// Persisted Omnimizo configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     /// Version of the on-disk schema. See [`CURRENT_SCHEMA_VERSION`].
     pub schema_version: u32,
+    /// Interface preferences.
+    #[serde(default)]
+    pub ui: UiConfig,
     /// Per-feature persisted state, keyed by stable feature ID.
     #[serde(default)]
     pub features: BTreeMap<String, StoredFeatureConfig>,
@@ -25,6 +67,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
+            ui: UiConfig::default(),
             features: BTreeMap::new(),
         }
     }
@@ -76,6 +119,12 @@ pub fn validate(config: &AppConfig) -> Result<(), ConfigError> {
             "schema_version {} must be migrated to {CURRENT_SCHEMA_VERSION} before saving",
             config.schema_version
         )));
+    }
+
+    for id in &config.ui.favorites {
+        FeatureId::new(id.as_str()).map_err(|error| {
+            ConfigError::Validation(format!("invalid favorite feature id '{id}': {error}"))
+        })?;
     }
 
     for (id, feature) in &config.features {
@@ -134,15 +183,29 @@ pub fn from_value(mut value: Value) -> Result<AppConfig, ConfigError> {
     Ok(config)
 }
 
+fn object_mut(value: &mut Value) -> Result<&mut Map<String, Value>, ConfigError> {
+    value.as_object_mut().ok_or_else(|| {
+        ConfigError::Validation("top-level configuration must be a JSON object".into())
+    })
+}
+
 fn migrate_step(mut value: Value, from: u32) -> Result<Value, ConfigError> {
     match from {
-        // Version 0 is the pre-versioning layout: it has the same fields but no schema
-        // marker. Marking it as version 1 is the complete migration.
+        // Version 0 is the pre-versioning layout: it has the same feature fields but no
+        // schema marker, so step 0 -> 1 only stamps the version.
         0 => {
-            let object = value.as_object_mut().ok_or_else(|| {
-                ConfigError::Validation("top-level configuration must be a JSON object".into())
-            })?;
-            object.insert("schema_version".into(), Value::from(CURRENT_SCHEMA_VERSION));
+            object_mut(&mut value)?.insert("schema_version".into(), Value::from(1));
+            Ok(value)
+        }
+        // Version 1 had no interface preferences. Add the defaults and stamp version 2.
+        1 => {
+            let object = object_mut(&mut value)?;
+            object.insert("schema_version".into(), Value::from(2));
+            if !object.contains_key("ui") {
+                let ui = serde_json::to_value(UiConfig::default())
+                    .map_err(|error| ConfigError::Serialize(error.to_string()))?;
+                object.insert("ui".into(), ui);
+            }
             Ok(value)
         }
         other => Err(ConfigError::Validation(format!(
@@ -183,6 +246,55 @@ mod tests {
         let config = from_value(legacy).expect("version 0 should migrate");
         assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
         assert!(config.features.contains_key("legacy.feature"));
+        assert_eq!(config.ui, UiConfig::default());
+    }
+
+    #[test]
+    fn version_one_config_migrates_with_ui_defaults() {
+        let legacy = serde_json::json!({
+            "schema_version": 1,
+            "features": {
+                "taskbar.appearance": { "enabled": false, "settings": {} }
+            }
+        });
+        let config = from_value(legacy).expect("version 1 should migrate");
+        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(config.ui, UiConfig::default());
+        assert!(config.features.contains_key("taskbar.appearance"));
+    }
+
+    #[test]
+    fn ui_preferences_round_trip() {
+        let mut config = AppConfig::default();
+        config.ui.theme = ThemeMode::Light;
+        config.ui.accent = Some([0x12, 0x34, 0x56]);
+        config.ui.favorites.insert("taskbar.appearance".into());
+        config.ui.favorites.insert("explorer.folder_sizes".into());
+
+        let text = to_json_string(&config).expect("serialize");
+        let parsed: Value = serde_json::from_str(&text).expect("parse json");
+        let restored = from_value(parsed).expect("restore config");
+
+        assert_eq!(restored, config);
+        assert!(text.contains("\"schema_version\": 2"));
+        assert!(text.contains("\"theme\": \"light\""));
+    }
+
+    #[test]
+    fn missing_ui_section_uses_defaults_in_current_schema() {
+        let value = serde_json::json!({
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "features": {}
+        });
+        let config = from_value(value).expect("current config without ui should load");
+        assert_eq!(config.ui, UiConfig::default());
+    }
+
+    #[test]
+    fn invalid_favorite_id_is_rejected() {
+        let mut config = AppConfig::default();
+        config.ui.favorites.insert("Not A Valid ID!".into());
+        assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
     }
 
     #[test]
@@ -204,11 +316,11 @@ mod tests {
     #[test]
     fn non_object_settings_are_rejected() {
         let config = AppConfig {
-            schema_version: CURRENT_SCHEMA_VERSION,
             features: BTreeMap::from([(
                 "taskbar.appearance".to_string(),
                 StoredFeatureConfig::new(true, serde_json::json!("nope")),
             )]),
+            ..AppConfig::default()
         };
         assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
     }
@@ -216,8 +328,8 @@ mod tests {
     #[test]
     fn corrupted_feature_id_is_rejected() {
         let config = AppConfig {
-            schema_version: CURRENT_SCHEMA_VERSION,
             features: BTreeMap::from([("Bad ID!".to_string(), StoredFeatureConfig::default())]),
+            ..AppConfig::default()
         };
         assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
     }

@@ -1,18 +1,26 @@
-//! Application orchestration and the Phase 1 status window.
+//! Application orchestration: startup recovery, feature registry, window, and autosave.
+
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::config::{ConfigStore, LoadStatus};
+use crate::config::{AppConfig, ConfigStore, LoadStatus, ThemeMode};
 use crate::error::OmnimizoError;
-use crate::features::{Category, FeatureHost, FeatureIssue, FeatureRegistry};
+use crate::features::{FeatureHost, FeatureIssue, FeatureRegistry};
 use crate::platform::{self, CompatibilityReport};
 use crate::runtime::{self, APPLICATION_INSTANCE_NAME, AppPaths, InstanceError, SingleInstance};
+use crate::theme::{self, Palette};
+use crate::ui::{Action, NoticeKind, Page, UiState, UiView};
+
+/// Debounce interval between the last interface edit and the automatic save.
+const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 
 /// Everything prepared before the window opens.
 struct Startup {
     paths: AppPaths,
     compatibility: CompatibilityReport,
     registry: FeatureRegistry,
+    state: UiState,
     load_status: LoadStatus,
     warnings: Vec<String>,
     issues: Vec<FeatureIssue>,
@@ -55,10 +63,18 @@ impl Startup {
             warnings.push(message);
         }
 
+        let default_export_path = paths
+            .roaming_dir()
+            .join("omnimizo-export.json")
+            .display()
+            .to_string();
+        let state = UiState::new(config, default_export_path);
+
         Self {
             paths,
             compatibility,
             registry,
+            state,
             load_status: outcome.status,
             warnings,
             issues,
@@ -69,141 +85,223 @@ impl Startup {
 /// Root application state.
 pub struct OmnimizoApp {
     paths: AppPaths,
+    store: ConfigStore,
     compatibility: CompatibilityReport,
     registry: FeatureRegistry,
+    state: UiState,
     load_status: LoadStatus,
     warnings: Vec<String>,
     issues: Vec<FeatureIssue>,
+    applied_theme: ThemeMode,
+    applied_accent: Option<[u8; 3]>,
 }
 
 impl OmnimizoApp {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
-        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+        theme::apply(&cc.egui_ctx, &startup.state.config.ui);
+        let store = ConfigStore::new(startup.paths.config_file());
+        let applied_theme = startup.state.config.ui.theme;
+        let applied_accent = startup.state.config.ui.accent;
+
         Self {
             paths: startup.paths,
+            store,
             compatibility: startup.compatibility,
             registry: startup.registry,
+            state: startup.state,
             load_status: startup.load_status,
             warnings: startup.warnings,
             issues: startup.issues,
+            applied_theme,
+            applied_accent,
         }
     }
 
-    fn show_issues(&self, ui: &mut egui::Ui) {
-        if self.warnings.is_empty() && self.issues.is_empty() {
+    /// Reapply the egui theme when the user changes theme or accent preferences.
+    fn sync_theme(&mut self, ctx: &egui::Context) {
+        let theme_mode = self.state.config.ui.theme;
+        let accent = self.state.config.ui.accent;
+        if self.applied_theme != theme_mode || self.applied_accent != accent {
+            theme::apply(ctx, &self.state.config.ui);
+            self.applied_theme = theme_mode;
+            self.applied_accent = accent;
+            ctx.request_repaint();
+        }
+    }
+
+    /// Save pending edits once the debounce interval has elapsed.
+    fn tick_autosave(&mut self, ctx: &egui::Context) {
+        if !self.state.dirty || self.state.save_error.is_some() {
             return;
         }
-
-        ui.add_space(8.0);
-        ui.heading("Startup notices");
-        let notice_color = egui::Color32::from_rgb(240, 190, 100);
-        for warning in &self.warnings {
-            ui.colored_label(notice_color, format!("• {warning}"));
+        let Some(last_edit) = self.state.last_edit else {
+            return;
+        };
+        let elapsed = last_edit.elapsed();
+        if elapsed >= AUTOSAVE_DEBOUNCE {
+            self.save_pending();
+        } else {
+            ctx.request_repaint_after(AUTOSAVE_DEBOUNCE - elapsed);
         }
-        for issue in &self.issues {
-            ui.colored_label(
-                notice_color,
-                format!("• {}: {}", issue.feature_id, issue.message),
+    }
+
+    /// Write the working configuration if it has unsaved edits.
+    fn save_pending(&mut self) {
+        if !self.state.dirty {
+            return;
+        }
+        self.state.last_edit = None;
+        match self.store.save(&self.state.config) {
+            Ok(()) => {
+                self.state.dirty = false;
+                self.state.save_error = None;
+                self.state.saved_at = Some(Instant::now());
+                tracing::debug!("configuration saved");
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to save configuration");
+                self.state.save_error = Some(format!("Could not save configuration: {error}"));
+            }
+        }
+    }
+
+    fn handle_action(&mut self, action: Action) {
+        match action {
+            Action::ToggleFeature { id, enabled } => {
+                let result = {
+                    let mut host = FeatureHost::new(&self.compatibility, &self.paths);
+                    self.registry.set_enabled(&id, enabled, &mut host)
+                };
+                self.registry.sync_config(&mut self.state.config);
+                self.state.mark_dirty();
+                match result {
+                    Ok(()) => {
+                        let name = self
+                            .registry
+                            .get(&id)
+                            .map(|entry| entry.metadata().name.clone())
+                            .unwrap_or(id.clone());
+                        let verb = if enabled { "enabled" } else { "disabled" };
+                        self.state
+                            .set_notice(NoticeKind::Success, format!("{name} {verb}."));
+                    }
+                    Err(error) => {
+                        self.state.set_notice(NoticeKind::Error, error.to_string());
+                    }
+                }
+            }
+            Action::ResetFeatureSettings { id } => {
+                let result = {
+                    let mut host = FeatureHost::new(&self.compatibility, &self.paths);
+                    self.registry.reset_settings(&id, &mut host)
+                };
+                self.registry.sync_config(&mut self.state.config);
+                self.state.mark_dirty();
+                match result {
+                    Ok(()) => self
+                        .state
+                        .set_notice(NoticeKind::Success, "Feature settings reset to defaults."),
+                    Err(error) => self.state.set_notice(NoticeKind::Error, error.to_string()),
+                }
+            }
+            Action::ApplyImported(config) => self.apply_imported(config),
+            Action::SaveNow => {
+                if self.state.dirty {
+                    self.save_pending();
+                }
+                if let Some(error) = self.state.save_error.clone() {
+                    self.state
+                        .set_notice(NoticeKind::Error, format!("Still could not save: {error}"));
+                } else {
+                    self.state
+                        .set_notice(NoticeKind::Success, "Configuration saved.");
+                }
+            }
+        }
+    }
+
+    /// Restore the currently applied features and then apply an imported configuration.
+    fn apply_imported(&mut self, mut config: AppConfig) {
+        let (restore_errors, issues) = {
+            let mut host = FeatureHost::new(&self.compatibility, &self.paths);
+            let restore_errors = self.registry.restore_all(&mut host);
+            let issues = self.registry.apply_config(&mut config, &mut host);
+            (restore_errors, issues)
+        };
+        self.registry.sync_config(&mut config);
+
+        self.state.config = config;
+        self.state.page = Page::Dashboard;
+        self.state.search.clear();
+        self.state.notice = None;
+        self.state.mark_dirty();
+
+        let mut warnings: Vec<String> = Vec::new();
+        for error in &restore_errors {
+            warnings.push(format!(
+                "Could not restore a feature before import: {error}"
+            ));
+        }
+        for issue in &issues {
+            warnings.push(format!("{}: {}", issue.feature_id, issue.message));
+        }
+        let total_issues = warnings.len();
+        self.warnings = warnings;
+        self.issues = issues;
+        self.load_status = LoadStatus::Loaded;
+
+        if total_issues == 0 {
+            self.state.set_notice(
+                NoticeKind::Success,
+                "Configuration imported. Appearance and feature settings were updated.",
+            );
+        } else {
+            self.state.set_notice(
+                NoticeKind::Warning,
+                format!(
+                    "Configuration imported with {total_issues} issue(s). See the dashboard and diagnostics for details."
+                ),
             );
         }
+        self.save_pending();
     }
 }
 
 impl eframe::App for OmnimizoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.heading("Omnimizo");
-                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("Native Windows 11 taskbar and shell customization");
-                ui.add_space(12.0);
-                ui.separator();
+        self.sync_theme(ui.ctx());
+        self.tick_autosave(ui.ctx());
 
-                ui.heading("System");
-                ui.label(format!(
-                    "Environment: {}",
-                    self.compatibility.environment_label()
-                ));
-                ui.horizontal(|ui| {
-                    ui.label("Compatibility:");
-                    let supported = self.compatibility.is_supported();
-                    let color = if supported {
-                        egui::Color32::from_rgb(110, 210, 140)
-                    } else {
-                        egui::Color32::from_rgb(240, 120, 120)
-                    };
-                    ui.label(
-                        egui::RichText::new(self.compatibility.tier.label())
-                            .strong()
-                            .color(color),
-                    );
-                });
-                ui.label(self.compatibility.tier.detail());
+        let palette_theme = ui.ctx().theme();
+        let palette = Palette::new(
+            palette_theme,
+            theme::accent_rgb(self.state.config.ui.accent),
+        );
 
-                ui.add_space(12.0);
-                ui.separator();
-                ui.heading("Configuration");
-                ui.label(format!("Config file: {}", self.paths.config_file().display()));
-                ui.label(format!("Logs: {}", self.paths.log_dir().display()));
-                if let Some(message) = self.load_status.message() {
-                    ui.colored_label(egui::Color32::from_rgb(240, 190, 100), message);
-                } else {
-                    ui.label("Configuration loaded normally.");
-                }
-                self.show_issues(ui);
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.heading("Features");
-                let total = self.registry.len();
-                let enabled = self.registry.enabled_count();
-                let operational = self.registry.operational_count();
-                let unavailable = self.registry.unavailable_count();
-                ui.label(format!(
-                    "{total} features in catalog · {enabled} enabled · {operational} available · {unavailable} unavailable"
-                ));
-                if operational == 0 {
-                    ui.label(
-                        "This foundation build includes no shell modification backends. Every catalog feature is listed as unavailable and cannot be enabled.",
-                    );
-                }
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.heading("Planned features");
-                for category in Category::ALL {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(category.label()).strong());
-                    for entry in self
-                        .registry
-                        .iter()
-                        .filter(|entry| entry.metadata().category == category)
-                    {
-                        let metadata = entry.metadata();
-                        ui.label(format!(
-                            "{} — {}",
-                            metadata.name, metadata.description
-                        ));
-                        if let Some(reason) = metadata.availability.reason() {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "  {} · {}",
-                                    metadata.availability.badge_label(),
-                                    reason
-                                ))
-                                .weak()
-                                .small(),
-                            );
-                        }
-                    }
-                }
-                ui.add_space(16.0);
-            });
-        });
+        let action = {
+            let view = UiView {
+                registry: &self.registry,
+                compatibility: &self.compatibility,
+                paths: &self.paths,
+                load_status: &self.load_status,
+                warnings: &self.warnings,
+                issues: &self.issues,
+            };
+            crate::ui::render(ui, &mut self.state, &view, palette)
+        };
+        if let Some(action) = action {
+            self.handle_action(action);
+            ui.ctx().request_repaint();
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Flush unsaved interface or feature state before restoring the system so the desired
+        // state survives into the next launch.
+        if self.state.dirty {
+            self.save_pending();
+        }
+
         // Every feature that was enabled or left in an error state must be restored before
         // the process exits. The persisted desired state is intentionally left untouched so
         // enabled features start again on the next launch.
@@ -248,8 +346,8 @@ pub fn run() -> Result<(), OmnimizoError> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("Omnimizo")
-            .with_inner_size([1080.0, 700.0])
-            .with_min_inner_size([760.0, 520.0]),
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([780.0, 540.0]),
         ..Default::default()
     };
 
@@ -329,6 +427,9 @@ mod tests {
         assert!(paths.config_file().exists());
         assert!(startup.registry.get("taskbar.appearance").is_some());
         assert_eq!(startup.registry.enabled_count(), 0);
+        assert_eq!(startup.state.page, Page::Dashboard);
+        assert_eq!(startup.state.config.ui, crate::config::UiConfig::default());
+        assert!(!startup.state.dirty);
     }
 
     #[test]
@@ -370,5 +471,32 @@ mod tests {
             .expect("stored feature");
         assert!(!stored.enabled);
         assert_eq!(stored.settings, json!({}));
+        assert_eq!(saved.schema_version, crate::config::CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn ui_preferences_round_trip_through_startup() {
+        let dir = TempDir::new("ui-prefs");
+        let paths = paths_for(dir.path());
+        fs::create_dir_all(paths.roaming_dir()).expect("create roaming dir");
+        fs::write(
+            paths.config_file(),
+            r#"{"schema_version":2,"ui":{"theme":"light","accent":[92,168,245],"favorites":["taskbar.appearance"]},"features":{}}"#,
+        )
+        .expect("write config");
+
+        let startup = Startup::load(paths.clone(), supported_compatibility());
+
+        assert_eq!(startup.load_status, LoadStatus::Loaded);
+        assert_eq!(startup.state.config.ui.theme, ThemeMode::Light);
+        assert_eq!(startup.state.config.ui.accent, Some([92, 168, 245]));
+        assert!(
+            startup
+                .state
+                .config
+                .ui
+                .favorites
+                .contains("taskbar.appearance")
+        );
     }
 }

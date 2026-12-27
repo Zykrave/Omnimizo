@@ -8,6 +8,8 @@ pub mod error;
 pub mod features;
 pub mod platform;
 pub mod runtime;
+pub mod theme;
+pub mod ui;
 
 pub use app::run;
 pub use error::{ConfigError, OmnimizoError};

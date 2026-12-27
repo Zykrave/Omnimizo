@@ -217,6 +217,31 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
     path.with_file_name(format!("{stem}.backup.json"))
 }
 
+/// Parse imported JSON text using the same migration and validation rules as startup.
+pub fn parse_import(text: &str) -> Result<AppConfig, ConfigError> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|error| ConfigError::Parse(error.to_string()))?;
+    schema::from_value(value)
+}
+
+/// Read and parse an exported configuration file.
+pub fn import_from_path(path: &Path) -> Result<AppConfig, ConfigError> {
+    let text = fs::read_to_string(path).map_err(io_error)?;
+    parse_import(&text)
+}
+
+/// Write a configuration snapshot to an arbitrary path. This does not touch the live
+/// configuration or its backup.
+pub fn export_to_path(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
+    let json = schema::to_json_string(config)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    write_atomic(path, json.as_bytes()).map_err(io_error)
+}
+
 enum ReadResult {
     Missing,
     Valid {
@@ -376,6 +401,7 @@ mod tests {
         );
         AppConfig {
             schema_version: CURRENT_SCHEMA_VERSION,
+            ui: crate::config::UiConfig::default(),
             features,
         }
     }
@@ -575,5 +601,51 @@ mod tests {
 
         assert!(store.save(&config).is_err());
         assert!(file_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn legacy_version_one_is_migrated_on_load_with_ui_defaults() {
+        let dir = TempDir::new("migration-v1");
+        let store = ConfigStore::new(dir.path().join("config.json"));
+        fs::write(
+            store.path(),
+            r#"{"schema_version":1,"features":{"legacy.feature":{"enabled":false,"settings":{}}}}"#,
+        )
+        .expect("write legacy config");
+
+        let outcome = store.load();
+
+        assert_eq!(outcome.status, LoadStatus::Migrated { from: 1 });
+        assert_eq!(outcome.config.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(outcome.config.ui, crate::config::UiConfig::default());
+        assert!(outcome.config.features.contains_key("legacy.feature"));
+    }
+
+    #[test]
+    fn exported_snapshot_can_be_imported_and_keeps_ui_preferences() {
+        let dir = TempDir::new("export-import");
+        let mut config = sample_config(true);
+        config.ui.theme = crate::config::ThemeMode::Light;
+        config.ui.accent = Some([0x5c, 0xa8, 0xf5]);
+        config.ui.favorites.insert("taskbar.appearance".to_string());
+        let export_path = dir.path().join("nested").join("omnimizo-export.json");
+
+        export_to_path(&export_path, &config).expect("export config");
+        let imported = import_from_path(&export_path).expect("import config");
+
+        assert_eq!(imported, config);
+    }
+
+    #[test]
+    fn parse_import_migrates_legacy_and_rejects_garbage() {
+        let migrated = parse_import(
+            r#"{"schema_version":1,"features":{"taskbar.appearance":{"enabled":false,"settings":{}}}}"#,
+        )
+        .expect("migrate import");
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(migrated.features.contains_key("taskbar.appearance"));
+
+        assert!(parse_import("not json").is_err());
+        assert!(parse_import(r#"{"schema_version":999}"#).is_err());
     }
 }
