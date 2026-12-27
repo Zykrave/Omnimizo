@@ -4,9 +4,11 @@ Omnimizo is an independent native Windows 11 customization app written in Rust. 
 the real Windows taskbar and shell UI; it does not ship a third-party plugin runtime or a
 replacement taskbar.
 
-> Status: Phase 3 native taskbar appearance engine (experimental). Four taskbar appearance
-> features are backed by an out-of-process engine that modifies the real taskbar windows; all
-> other catalogued features remain honestly marked unavailable until a real backend exists.
+> Status: Phase 4 native taskbar behavior engine and in-process helper infrastructure
+> (experimental). Seven taskbar features are backed by real engines: four taskbar appearance
+> features that modify the real taskbar windows, and three taskbar behavior features that use
+> documented per-user Windows mechanisms. All other catalogued features remain honestly marked
+> unavailable with a reason until a real backend exists.
 
 ## Tech stack
 
@@ -21,13 +23,26 @@ No local Rust build is required. Every push runs `.github/workflows/ci.yml` on a
 runner, which performs:
 
 1. `cargo fmt --all -- --check`
-2. `cargo clippy --workspace --all-targets --locked -- -D warnings`
-3. `cargo test --workspace --locked`
-4. `cargo build --release --locked`
-5. Uploads the portable artifact `omnimizo-windows-x64` from the workflow run.
+2. `cargo build --locked -p omnimizo-helper` (debug helper DLL embedded by `build.rs`)
+3. `cargo clippy --workspace --all-targets --locked -- -D warnings`
+4. `cargo test --workspace --locked`
+5. `cargo build --release --locked -p omnimizo-helper`
+6. `cargo build --release --locked`
+7. Uploads the portable artifact `omnimizo-windows-x64` from the workflow run.
 
 The same commands can be run locally by contributors who want to build on their machine.
 The signed-in maintainer workflow for Omnimizo uses CI as the build and test runner.
+
+For a local build, build the helper DLL first so `build.rs` can embed it:
+
+```
+cargo build --locked -p omnimizo-helper
+cargo build --locked
+```
+
+If the helper DLL is missing, `build.rs` writes an empty placeholder so the app still
+compiles; diagnostics then reports the helper as not embedded and helper-backed features stay
+unavailable.
 
 ## Repository layout
 
@@ -36,7 +51,10 @@ The signed-in maintainer workflow for Omnimizo uses CI as the build and test run
 - `src/ui/` — sidebar, dashboard, search, favorites, feature detail, settings, diagnostics
 - `src/runtime/` — per-user paths, local rolling logs, single-instance mutex
 - `src/platform/` — Windows build detection, compatibility classification, native dialogs,
-  and the out-of-process taskbar appearance engine (`taskbar/`)
+  the out-of-process taskbar appearance engine (`taskbar/`), the native taskbar behavior
+  engine (`taskbar_behavior/`), and in-process helper management (`helper/`)
+- `crates/omnimizo-helper/` — Omnimizo's own in-process helper DLL (ABI v1)
+- `build.rs` — embeds the built helper DLL into the app without failing when it is absent
 - `src/config/` — versioned JSON schema, migrations, atomic store, recovery, import/export
 - `src/features/` — feature catalog, registry, lifecycle contract, runtime states, built-in
   taskbar backends (`builtin.rs`)
@@ -111,12 +129,51 @@ the Windows check fails), require no administrator rights, avoid injecting code 
 and never substitute an Omnimizo-owned taskbar. Every remaining catalog feature stays
 unavailable until its own real backend exists.
 
+## Phase 4 native taskbar behavior and helper infrastructure
+
+Three taskbar behavior features are backed by documented per-user Windows mechanisms:
+
+- **Auto-hide** (`taskbar.auto_hide`): toggles the native taskbar auto-hide state through the
+  shell appbar protocol (`SHAppBarMessage` with `ABM_GETSTATE`/`ABM_SETSTATE` on
+  `Shell_TrayWnd`), capturing and restoring the exact original state flags.
+- **Taskbar alignment** (`taskbar.alignment`): writes `TaskbarAl` (`0` left, `1` centre) under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, restoring the previous
+  value or deleting the value when it did not exist before.
+- **Taskbar size** (`taskbar.size`): writes `TaskbarSi` (`0` small, `1` medium, `2` large) in
+  the same key with the same capture/restore rules.
+
+Each feature captures the original value on enable and restores it on disable, exit, and when
+a feature is disabled due to a failed operation. Failed live updates roll back to the
+previously applied value. The state machine is unit-tested against a fake backend that never
+touches the real registry or taskbar. Alignment and size are applied by Explorer on its next
+refresh or restart, which the catalog description states; auto-hide takes effect immediately.
+All three require no administrator rights and are compatibility-gated as **Experimental** on
+Windows 11 24H2+ x64. The remaining four behavior entries (`taskbar.magnification`,
+`taskbar.hide_buttons`, `taskbar.scroll_volume`, `taskbar.context_menu`) stay **Unsupported**
+with explicit reasons because they need in-process helper hooks that are not implemented yet.
+
+Helper infrastructure is in place for those future features:
+
+- `crates/omnimizo-helper` builds Omnimizo's own helper DLL (`omnimizo_helper.dll`) with no
+  third-party dependencies. ABI v1 exports `DllMain`, `OmnimizoHelperAbiVersion`, and
+  `OmnimizoHelperProbe` and does no work in `DllMain`.
+- `build.rs` embeds the helper DLL from the build output (or `OMNIMIZO_HELPER_DLL`) and writes
+  an empty placeholder when it is absent, so the app still compiles and reports the helper as
+  not embedded.
+- `HelperManager` stages the DLL under `%LOCALAPPDATA%\Omnimizo\helper`, injects it on demand
+  with `LoadLibraryW` through a remote thread, verifies it by locating the loaded module and
+  calling the exported probe, and unloads it with `FreeLibrary` on request and on shutdown.
+  A pure-Rust PE export reader finds export addresses from the embedded image.
+- The helper is never loaded automatically and no feature uses it yet. Diagnostics shows
+  whether the build embeds the helper, its ABI version, and its size.
+
 ## Roadmap
 
 - Phase 1: foundation, configuration, feature registry, CI
 - Phase 2: full interface and theme engine
-- Phase 3: native taskbar appearance engine (current)
-- Phases 4–8: native shell features, helper infrastructure, recovery, packaging
+- Phase 3: native taskbar appearance engine
+- Phase 4: native taskbar behavior + helper infrastructure (current)
+- Phases 5–8: native shell features, profiles, recovery, packaging
 
 See `docs/superpowers/specs/2026-12-27-omnimizo-design.md` for the design and feasibility
 policy. Features that cannot be implemented natively and reversibly are marked Unsupported

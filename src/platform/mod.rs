@@ -8,7 +8,9 @@
 
 pub mod compatibility;
 pub mod dialogs;
+pub mod helper;
 pub mod taskbar;
+pub mod taskbar_behavior;
 
 pub use compatibility::{
     BUILD_24H2, BUILD_25H2, CompatibilityReport, SupportTier, WindowsVersion, classify,

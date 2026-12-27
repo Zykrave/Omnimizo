@@ -7,7 +7,9 @@ use eframe::egui;
 use crate::config::{AppConfig, ConfigStore, LoadStatus, ThemeMode};
 use crate::error::OmnimizoError;
 use crate::features::{FeatureHost, FeatureIssue, FeatureRegistry};
+use crate::platform::helper::HelperManager;
 use crate::platform::taskbar::{POLL_INTERVAL, TaskbarEngine};
+use crate::platform::taskbar_behavior::TaskbarBehaviorEngine;
 use crate::platform::{self, CompatibilityReport};
 use crate::runtime::{self, APPLICATION_INSTANCE_NAME, AppPaths, InstanceError, SingleInstance};
 use crate::theme::{self, Palette};
@@ -22,6 +24,8 @@ struct Startup {
     compatibility: CompatibilityReport,
     registry: FeatureRegistry,
     taskbar: TaskbarEngine,
+    behavior: TaskbarBehaviorEngine,
+    helper: HelperManager,
     state: UiState,
     load_status: LoadStatus,
     warnings: Vec<String>,
@@ -40,8 +44,13 @@ impl Startup {
 
         let mut registry = crate::features::builtin::build_registry(&compatibility);
         let mut taskbar = TaskbarEngine::new();
+        let mut behavior = TaskbarBehaviorEngine::new();
+        let mut helper = HelperManager::new();
         let issues = {
-            let mut host = FeatureHost::new(&compatibility, &paths).with_taskbar(&mut taskbar);
+            let mut host = FeatureHost::new(&compatibility, &paths)
+                .with_taskbar(&mut taskbar)
+                .with_behavior(&mut behavior)
+                .with_helper(&mut helper);
             registry.apply_config(&mut config, &mut host)
         };
 
@@ -78,6 +87,8 @@ impl Startup {
             compatibility,
             registry,
             taskbar,
+            behavior,
+            helper,
             state,
             load_status: outcome.status,
             warnings,
@@ -93,6 +104,8 @@ pub struct OmnimizoApp {
     compatibility: CompatibilityReport,
     registry: FeatureRegistry,
     taskbar: TaskbarEngine,
+    behavior: TaskbarBehaviorEngine,
+    helper: HelperManager,
     state: UiState,
     load_status: LoadStatus,
     warnings: Vec<String>,
@@ -114,6 +127,8 @@ impl OmnimizoApp {
             compatibility: startup.compatibility,
             registry: startup.registry,
             taskbar: startup.taskbar,
+            behavior: startup.behavior,
+            helper: startup.helper,
             state: startup.state,
             load_status: startup.load_status,
             warnings: startup.warnings,
@@ -184,7 +199,9 @@ impl OmnimizoApp {
             Action::ToggleFeature { id, enabled } => {
                 let result = {
                     let mut host = FeatureHost::new(&self.compatibility, &self.paths)
-                        .with_taskbar(&mut self.taskbar);
+                        .with_taskbar(&mut self.taskbar)
+                        .with_behavior(&mut self.behavior)
+                        .with_helper(&mut self.helper);
                     self.registry.set_enabled(&id, enabled, &mut host)
                 };
                 self.registry.sync_config(&mut self.state.config);
@@ -208,7 +225,9 @@ impl OmnimizoApp {
             Action::ResetFeatureSettings { id } => {
                 let result = {
                     let mut host = FeatureHost::new(&self.compatibility, &self.paths)
-                        .with_taskbar(&mut self.taskbar);
+                        .with_taskbar(&mut self.taskbar)
+                        .with_behavior(&mut self.behavior)
+                        .with_helper(&mut self.helper);
                     self.registry.reset_settings(&id, &mut host)
                 };
                 self.registry.sync_config(&mut self.state.config);
@@ -223,7 +242,9 @@ impl OmnimizoApp {
             Action::UpdateFeatureSettings { id, settings } => {
                 let result = {
                     let mut host = FeatureHost::new(&self.compatibility, &self.paths)
-                        .with_taskbar(&mut self.taskbar);
+                        .with_taskbar(&mut self.taskbar)
+                        .with_behavior(&mut self.behavior)
+                        .with_helper(&mut self.helper);
                     self.registry.update_settings(&id, settings, &mut host)
                 };
                 self.registry.sync_config(&mut self.state.config);
@@ -254,8 +275,10 @@ impl OmnimizoApp {
     /// Restore the currently applied features and then apply an imported configuration.
     fn apply_imported(&mut self, mut config: AppConfig) {
         let (restore_errors, issues) = {
-            let mut host =
-                FeatureHost::new(&self.compatibility, &self.paths).with_taskbar(&mut self.taskbar);
+            let mut host = FeatureHost::new(&self.compatibility, &self.paths)
+                .with_taskbar(&mut self.taskbar)
+                .with_behavior(&mut self.behavior)
+                .with_helper(&mut self.helper);
             let restore_errors = self.registry.restore_all(&mut host);
             let issues = self.registry.apply_config(&mut config, &mut host);
             (restore_errors, issues)
@@ -338,10 +361,14 @@ impl eframe::App for OmnimizoApp {
         // Every feature that was enabled or left in an error state must be restored before
         // the process exits. The persisted desired state is intentionally left untouched so
         // enabled features start again on the next launch.
-        let errors = {
-            let mut host =
-                FeatureHost::new(&self.compatibility, &self.paths).with_taskbar(&mut self.taskbar);
-            self.registry.restore_all(&mut host)
+        let (errors, helper_result) = {
+            let mut host = FeatureHost::new(&self.compatibility, &self.paths)
+                .with_taskbar(&mut self.taskbar)
+                .with_behavior(&mut self.behavior)
+                .with_helper(&mut self.helper);
+            let errors = self.registry.restore_all(&mut host);
+            let helper_result = host.helper_mut().map(HelperManager::unload);
+            (errors, helper_result)
         };
         if errors.is_empty() {
             tracing::info!("all features restored during shutdown");
@@ -350,11 +377,17 @@ impl eframe::App for OmnimizoApp {
                 tracing::error!(%error, "feature restoration failed during shutdown");
             }
         }
+        if let Some(Err(error)) = helper_result {
+            tracing::error!(%error, "helper unload failed during shutdown");
+        }
 
         // Safety net: wipe any leftover accent or window region even if a feature reported a
         // failed restore.
         if let Err(error) = self.taskbar.restore() {
             tracing::error!(%error, "taskbar cleanup failed during shutdown");
+        }
+        if let Err(error) = self.behavior.restore() {
+            tracing::error!(%error, "taskbar behavior cleanup failed during shutdown");
         }
     }
 }
@@ -481,7 +514,7 @@ mod tests {
         fs::create_dir_all(paths.roaming_dir()).expect("create roaming dir");
         fs::write(
             paths.config_file(),
-            r#"{"schema_version":1,"features":{"taskbar.size":{"enabled":true,"settings":{}}}}"#,
+            r#"{"schema_version":1,"features":{"taskbar.scroll_volume":{"enabled":true,"settings":{}}}}"#,
         )
         .expect("write config");
 
@@ -489,22 +522,28 @@ mod tests {
 
         assert_eq!(startup.registry.enabled_count(), 0);
         assert_eq!(
-            startup.registry.get("taskbar.size").expect("entry").state(),
+            startup
+                .registry
+                .get("taskbar.scroll_volume")
+                .expect("entry")
+                .state(),
             &crate::features::FeatureState::Disabled
         );
         assert!(
             startup
                 .issues
                 .iter()
-                .any(|issue| issue.feature_id == "taskbar.size")
+                .any(|issue| issue.feature_id == "taskbar.scroll_volume")
         );
 
         let saved: crate::config::AppConfig = serde_json::from_str(
             &fs::read_to_string(paths.config_file()).expect("read repaired config"),
         )
         .expect("parse repaired config");
-        let stored: &StoredFeatureConfig =
-            saved.features.get("taskbar.size").expect("stored feature");
+        let stored: &StoredFeatureConfig = saved
+            .features
+            .get("taskbar.scroll_volume")
+            .expect("stored feature");
         assert!(!stored.enabled);
         assert_eq!(stored.settings, json!({}));
         assert_eq!(saved.schema_version, crate::config::CURRENT_SCHEMA_VERSION);

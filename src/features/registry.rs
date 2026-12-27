@@ -640,12 +640,14 @@ mod tests {
     #[test]
     fn unsupported_catalog_feature_cannot_be_enabled() {
         let mut registry = FeatureRegistry::with_catalog();
-        assert!(registry.get("taskbar.size").is_some());
+        assert!(registry.get("taskbar.scroll_volume").is_some());
 
-        let result = with_host(|host| registry.set_enabled("taskbar.size", true, host));
+        let result = with_host(|host| registry.set_enabled("taskbar.scroll_volume", true, host));
 
         assert!(matches!(result, Err(FeatureError::Unavailable { .. })));
-        let entry = registry.get("taskbar.size").expect("catalog entry");
+        let entry = registry
+            .get("taskbar.scroll_volume")
+            .expect("catalog entry");
         assert_eq!(entry.state(), &FeatureState::Disabled);
         assert!(!entry.state().is_enabled());
     }
@@ -792,7 +794,7 @@ mod tests {
         let mut registry = FeatureRegistry::with_catalog();
         let mut config = AppConfig::default();
         config.features.insert(
-            "taskbar.size".into(),
+            "taskbar.scroll_volume".into(),
             StoredFeatureConfig::new(true, json!({})),
         );
         config.features.insert(
@@ -805,15 +807,18 @@ mod tests {
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.feature_id == "taskbar.size")
+                .any(|issue| issue.feature_id == "taskbar.scroll_volume")
         );
         let stored = config
             .features
-            .get("taskbar.size")
+            .get("taskbar.scroll_volume")
             .expect("sanitized entry");
         assert!(!stored.enabled);
         assert_eq!(
-            registry.get("taskbar.size").expect("entry").state(),
+            registry
+                .get("taskbar.scroll_volume")
+                .expect("entry")
+                .state(),
             &FeatureState::Disabled
         );
 

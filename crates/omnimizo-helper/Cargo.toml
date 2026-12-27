@@ -1,0 +1,12 @@
+[package]
+name = "omnimizo-helper"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+description = "In-process helper DLL embedded in Omnimizo"
+publish = false
+
+[lib]
+name = "omnimizo_helper"
+crate-type = ["cdylib"]
+path = "src/lib.rs"

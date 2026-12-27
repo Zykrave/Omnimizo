@@ -51,53 +51,68 @@ pub fn planned_features() -> Vec<FeatureMetadata> {
         // Taskbar behavior
         FeatureMetadata::planned(
             "taskbar.auto_hide",
-            "Auto-hide tuning",
-            "Control native taskbar auto-hide behaviour and reveal timing.",
+            "Auto-hide taskbar",
+            "Turn the native taskbar auto-hide state on or off and restore the previous state when disabled.",
             TaskbarBehavior,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "taskbar.size",
-            "Taskbar height and icons",
-            "Change the native taskbar height, icon size, and icon spacing.",
+            "Taskbar size",
+            "Choose the native taskbar's small, medium, or large preset (TaskbarSi). Explorer may need a restart to apply it.",
             TaskbarBehavior,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "taskbar.alignment",
             "Taskbar alignment",
-            "Align native taskbar buttons to the centre or the left edge.",
+            "Align native taskbar buttons to the centre or the left edge (TaskbarAl). Explorer may need a restart to apply it.",
             TaskbarBehavior,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "taskbar.magnification",
             "Hover magnification",
             "Magnify native taskbar icons under the pointer with a smooth dock-like motion.",
             TaskbarBehavior,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Requires in-process Explorer helper hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "taskbar.hide_buttons",
             "Hide selected buttons",
             "Hide chosen native taskbar buttons while keeping the applications running.",
             TaskbarBehavior,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Requires in-process Explorer helper hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "taskbar.scroll_volume",
             "Scroll to control volume",
             "Use the mouse wheel over the native taskbar to adjust system volume.",
             TaskbarBehavior,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Requires low-level taskbar input hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "taskbar.context_menu",
             "Taskbar context menu",
             "Add Omnimizo actions to the native taskbar context menu.",
             TaskbarBehavior,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Requires shell menu integration hooks that are not implemented in this build.".into(),
+        )),
         // Start menu
         FeatureMetadata::planned(
             "start.button_color",
@@ -273,11 +288,14 @@ mod tests {
 
     #[test]
     fn catalog_marks_only_backed_features_available() {
-        const BACKED_IDS: [&str; 4] = [
+        const BACKED_IDS: [&str; 7] = [
             "taskbar.appearance",
             "taskbar.floating",
             "taskbar.per_monitor",
             "taskbar.dynamic",
+            "taskbar.auto_hide",
+            "taskbar.size",
+            "taskbar.alignment",
         ];
         let features = planned_features();
         let mut backed = 0;

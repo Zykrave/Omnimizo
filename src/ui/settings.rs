@@ -401,6 +401,8 @@ pub(super) fn show_diagnostics(
     ui.add_space(12.0);
     feature_summary_card(ui, palette, view);
     ui.add_space(12.0);
+    helper_card(ui, palette);
+    ui.add_space(12.0);
     configuration_health_card(ui, palette, state, view);
     ui.add_space(12.0);
     active_features_card(ui, palette, view);
@@ -520,6 +522,58 @@ fn feature_summary_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>) {
                 .wrap(),
             );
         }
+    });
+}
+
+fn helper_card(ui: &mut Ui, palette: Palette) {
+    let info = crate::platform::helper::embedded_info();
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("In-process helper")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if info.embedded {
+                widgets::pill(
+                    ui,
+                    "Embedded",
+                    palette.success,
+                    widgets::with_alpha(palette.success, 32),
+                );
+            } else {
+                widgets::pill(
+                    ui,
+                    "Not embedded",
+                    palette.warning,
+                    widgets::with_alpha(palette.warning, 32),
+                );
+            }
+            widgets::pill(
+                ui,
+                format!("ABI {}", info.abi_version),
+                palette.text,
+                palette.elevated,
+            );
+            if info.embedded {
+                widgets::pill(
+                    ui,
+                    format!("{} KiB", info.size.div_ceil(1024)),
+                    palette.text,
+                    palette.elevated,
+                );
+            }
+        });
+        ui.add_space(6.0);
+        let message = if info.embedded {
+            "Omnimizo embeds its own helper DLL for opt-in, compatibility-gated shell features. No helper-backed feature is active in this build, so the helper is only loaded when a feature requests it and is unloaded on exit."
+        } else {
+            "This build was compiled without omnimizo_helper.dll. Helper-backed features stay unavailable until the helper is built and the app is rebuilt."
+        };
+        ui.add(Label::new(RichText::new(message).size(12.0).color(palette.secondary)).wrap());
     });
 }
 

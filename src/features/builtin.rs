@@ -2,8 +2,10 @@
 //!
 //! Only features with a real, reversible backend are registered here. The taskbar
 //! appearance group is Experimental: it acts on native taskbar windows from outside Explorer
-//! and may need adjustments on future shell builds. Every other catalog entry stays a
-//! placeholder with its unsupported reason.
+//! and may need adjustments on future shell builds. The taskbar behavior group uses documented
+//! per-user appbar and registry mechanisms and is also Experimental because Explorer may only
+//! apply some values after a refresh. Every other catalog entry stays a placeholder with its
+//! unsupported reason.
 
 use serde_json::Value;
 
@@ -14,6 +16,10 @@ use crate::platform::taskbar::{
     BackgroundStyle, DynamicStyle, FloatingStyle, MonitorOverrides, TaskbarEngine, TaskbarError,
     background_presets, default_monitor_overrides, dynamic_presets, floating_presets,
     monitor_presets,
+};
+use crate::platform::taskbar_behavior::{
+    AlignmentSettings, AutoHideSettings, BehaviorError, SizeSettings, TaskbarAlignment,
+    TaskbarBehaviorEngine, TaskbarSize, alignment_presets, auto_hide_presets, size_presets,
 };
 
 /// Build the registry used by the application with all real backends attached.
@@ -31,21 +37,60 @@ pub fn build_registry(compatibility: &CompatibilityReport) -> FeatureRegistry {
             compatibility.tier.detail()
         ))
     };
+    let behavior_availability = if compatibility.is_supported() {
+        Availability::Experimental
+    } else {
+        Availability::Unsupported(format!(
+            "Taskbar behavior requires Windows 11 24H2 or newer on x64: {}",
+            compatibility.tier.detail()
+        ))
+    };
 
-    let runtimes: [(&str, Box<dyn FeatureRuntime>); 4] = [
-        ("taskbar.appearance", Box::new(TaskbarBackgroundRuntime)),
-        ("taskbar.floating", Box::new(TaskbarFloatingRuntime)),
-        ("taskbar.per_monitor", Box::new(TaskbarMonitorRuntime)),
-        ("taskbar.dynamic", Box::new(TaskbarDynamicRuntime)),
+    let runtimes: [(&str, Availability, Box<dyn FeatureRuntime>); 7] = [
+        (
+            "taskbar.appearance",
+            availability.clone(),
+            Box::new(TaskbarBackgroundRuntime),
+        ),
+        (
+            "taskbar.floating",
+            availability.clone(),
+            Box::new(TaskbarFloatingRuntime),
+        ),
+        (
+            "taskbar.per_monitor",
+            availability.clone(),
+            Box::new(TaskbarMonitorRuntime),
+        ),
+        (
+            "taskbar.dynamic",
+            availability,
+            Box::new(TaskbarDynamicRuntime),
+        ),
+        (
+            "taskbar.auto_hide",
+            behavior_availability.clone(),
+            Box::new(TaskbarAutoHideRuntime),
+        ),
+        (
+            "taskbar.size",
+            behavior_availability.clone(),
+            Box::new(TaskbarSizeRuntime),
+        ),
+        (
+            "taskbar.alignment",
+            behavior_availability,
+            Box::new(TaskbarAlignmentRuntime),
+        ),
     ];
 
-    for (id, runtime) in runtimes {
+    for (id, availability, runtime) in runtimes {
         let metadata = registry
             .get(id)
             .expect("implemented taskbar features are present in the catalog")
             .metadata()
             .clone()
-            .with_availability(availability.clone());
+            .with_availability(availability);
         registry
             .register(metadata, runtime)
             .expect("implemented taskbar feature IDs are unique");
@@ -67,6 +112,22 @@ fn run_taskbar_operation(
     let engine = host
         .taskbar_mut()
         .ok_or_else(|| RuntimeFailure::new("the taskbar engine is not attached to this host"))?;
+    operation(engine).map_err(|error| RuntimeFailure::new(error.to_string()))
+}
+
+fn run_behavior_operation(
+    host: &mut FeatureHost<'_>,
+    operation: impl FnOnce(&mut TaskbarBehaviorEngine) -> Result<(), BehaviorError>,
+) -> Result<(), RuntimeFailure> {
+    if !host.modifications_allowed() {
+        return Err(RuntimeFailure::new(format!(
+            "this Windows environment is not supported: {}",
+            host.compatibility().tier.detail()
+        )));
+    }
+    let engine = host.behavior_mut().ok_or_else(|| {
+        RuntimeFailure::new("the taskbar behavior engine is not attached to this host")
+    })?;
     operation(engine).map_err(|error| RuntimeFailure::new(error.to_string()))
 }
 
@@ -186,6 +247,97 @@ impl FeatureRuntime for TaskbarDynamicRuntime {
     }
 }
 
+struct TaskbarAutoHideRuntime;
+
+impl FeatureRuntime for TaskbarAutoHideRuntime {
+    fn default_settings(&self) -> Value {
+        AutoHideSettings::default().to_value()
+    }
+
+    fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
+        Ok(AutoHideSettings::from_value(settings)?.to_value())
+    }
+
+    fn presets(&self) -> Vec<FeaturePreset> {
+        auto_hide_presets()
+    }
+
+    fn enable(
+        &mut self,
+        settings: &Value,
+        host: &mut FeatureHost<'_>,
+    ) -> Result<(), RuntimeFailure> {
+        let settings = AutoHideSettings::from_value(settings).map_err(RuntimeFailure::new)?;
+        run_behavior_operation(host, |engine| {
+            engine.set_auto_hide(Some(settings.auto_hide))
+        })
+    }
+
+    fn disable(&mut self, host: &mut FeatureHost<'_>) -> Result<(), RuntimeFailure> {
+        run_behavior_operation(host, |engine| engine.set_auto_hide(None))
+    }
+}
+
+struct TaskbarSizeRuntime;
+
+impl FeatureRuntime for TaskbarSizeRuntime {
+    fn default_settings(&self) -> Value {
+        SizeSettings::default().to_value()
+    }
+
+    fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
+        Ok(SizeSettings::from_value(settings)?.to_value())
+    }
+
+    fn presets(&self) -> Vec<FeaturePreset> {
+        size_presets()
+    }
+
+    fn enable(
+        &mut self,
+        settings: &Value,
+        host: &mut FeatureHost<'_>,
+    ) -> Result<(), RuntimeFailure> {
+        let settings = SizeSettings::from_value(settings).map_err(RuntimeFailure::new)?;
+        run_behavior_operation(host, |engine| engine.set_size(Some(settings.size)))
+    }
+
+    fn disable(&mut self, host: &mut FeatureHost<'_>) -> Result<(), RuntimeFailure> {
+        run_behavior_operation(host, |engine| engine.set_size(None))
+    }
+}
+
+struct TaskbarAlignmentRuntime;
+
+impl FeatureRuntime for TaskbarAlignmentRuntime {
+    fn default_settings(&self) -> Value {
+        AlignmentSettings::default().to_value()
+    }
+
+    fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
+        Ok(AlignmentSettings::from_value(settings)?.to_value())
+    }
+
+    fn presets(&self) -> Vec<FeaturePreset> {
+        alignment_presets()
+    }
+
+    fn enable(
+        &mut self,
+        settings: &Value,
+        host: &mut FeatureHost<'_>,
+    ) -> Result<(), RuntimeFailure> {
+        let settings = AlignmentSettings::from_value(settings).map_err(RuntimeFailure::new)?;
+        run_behavior_operation(host, |engine| {
+            engine.set_alignment(Some(settings.alignment))
+        })
+    }
+
+    fn disable(&mut self, host: &mut FeatureHost<'_>) -> Result<(), RuntimeFailure> {
+        run_behavior_operation(host, |engine| engine.set_alignment(None))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,12 +347,15 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
 
-    /// Catalog IDs that have a taskbar appearance backend in this build.
-    const TASKBAR_FEATURE_IDS: [&str; 4] = [
+    /// Catalog IDs that have a taskbar backend in this build.
+    const TASKBAR_FEATURE_IDS: [&str; 7] = [
         "taskbar.appearance",
         "taskbar.floating",
         "taskbar.per_monitor",
         "taskbar.dynamic",
+        "taskbar.auto_hide",
+        "taskbar.size",
+        "taskbar.alignment",
     ];
 
     fn compatibility(build: u32) -> CompatibilityReport {
@@ -224,7 +379,7 @@ mod tests {
     #[test]
     fn built_registry_exposes_experimental_taskbar_backends() {
         let registry = build_registry(&compatibility(26_100));
-        assert_eq!(registry.operational_count(), 4);
+        assert_eq!(registry.operational_count(), 7);
         for id in TASKBAR_FEATURE_IDS {
             let entry = registry.get(id).expect("taskbar feature");
             assert_eq!(entry.availability(), &Availability::Experimental);
@@ -233,7 +388,9 @@ mod tests {
             assert!(!entry.presets().is_empty(), "{id} should offer presets");
             assert!(entry.default_settings().is_object());
         }
-        let unsupported = registry.get("taskbar.size").expect("catalog feature");
+        let unsupported = registry
+            .get("taskbar.scroll_volume")
+            .expect("catalog feature");
         assert!(!unsupported.is_operational());
         assert!(!unsupported.availability().is_available());
     }
@@ -310,6 +467,68 @@ mod tests {
                 .is_ok()
         );
         assert!(!dynamic.presets().is_empty());
+
+        let auto_hide = TaskbarAutoHideRuntime;
+        assert!(
+            auto_hide
+                .validate_settings(&json!({ "auto_hide": "sometimes" }))
+                .is_err()
+        );
+        assert_eq!(
+            auto_hide
+                .validate_settings(&json!({}))
+                .expect("auto-hide defaults"),
+            json!({ "auto_hide": true })
+        );
+        assert_eq!(auto_hide.presets().len(), 2);
+
+        let size = TaskbarSizeRuntime;
+        assert!(size.validate_settings(&json!({ "size": "huge" })).is_err());
+        assert_eq!(
+            size.validate_settings(&json!({ "size": "large" }))
+                .expect("valid size"),
+            json!({ "size": "large" })
+        );
+        assert_eq!(size.presets().len(), 3);
+
+        let alignment = TaskbarAlignmentRuntime;
+        assert!(
+            alignment
+                .validate_settings(&json!({ "alignment": "right" }))
+                .is_err()
+        );
+        assert_eq!(
+            alignment
+                .validate_settings(&json!({ "alignment": "left" }))
+                .expect("valid alignment"),
+            json!({ "alignment": "left" })
+        );
+        assert_eq!(alignment.presets().len(), 2);
+    }
+
+    #[test]
+    fn behavior_operations_fail_without_a_behavior_engine_and_do_not_enable() {
+        let report = compatibility(26_100);
+        let mut registry = build_registry(&report);
+        let paths = test_paths();
+        let mut host = FeatureHost::new(&report, &paths);
+
+        for id in ["taskbar.auto_hide", "taskbar.size", "taskbar.alignment"] {
+            let error = registry
+                .set_enabled(id, true, &mut host)
+                .expect_err("a host without the behavior engine cannot apply changes");
+            assert!(
+                matches!(error, FeatureError::Operation { .. }),
+                "{id}: {error}"
+            );
+            assert!(
+                error.to_string().contains("behavior engine"),
+                "{id}: {error}"
+            );
+            let entry = registry.get(id).expect("entry");
+            assert!(!entry.state().is_enabled());
+            assert!(!entry.state().desired_enabled());
+        }
     }
 
     #[test]

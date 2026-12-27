@@ -7,7 +7,9 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::platform::CompatibilityReport;
+use crate::platform::helper::HelperManager;
 use crate::platform::taskbar::TaskbarEngine;
+use crate::platform::taskbar_behavior::TaskbarBehaviorEngine;
 use crate::runtime::AppPaths;
 
 /// Stable identifier for a feature, for example `taskbar.appearance`.
@@ -387,6 +389,8 @@ pub struct FeatureHost<'a> {
     compatibility: &'a CompatibilityReport,
     paths: &'a AppPaths,
     taskbar: Option<&'a mut TaskbarEngine>,
+    behavior: Option<&'a mut TaskbarBehaviorEngine>,
+    helper: Option<&'a mut HelperManager>,
 }
 
 impl<'a> FeatureHost<'a> {
@@ -396,6 +400,8 @@ impl<'a> FeatureHost<'a> {
             compatibility,
             paths,
             taskbar: None,
+            behavior: None,
+            helper: None,
         }
     }
 
@@ -405,9 +411,31 @@ impl<'a> FeatureHost<'a> {
         self
     }
 
+    /// Attach the shared taskbar behavior engine.
+    pub fn with_behavior(mut self, behavior: &'a mut TaskbarBehaviorEngine) -> Self {
+        self.behavior = Some(behavior);
+        self
+    }
+
+    /// Attach the shared in-process helper manager.
+    pub fn with_helper(mut self, helper: &'a mut HelperManager) -> Self {
+        self.helper = Some(helper);
+        self
+    }
+
     /// Mutable access to the shared taskbar appearance engine when one is attached.
     pub fn taskbar_mut(&mut self) -> Option<&mut TaskbarEngine> {
         self.taskbar.as_deref_mut()
+    }
+
+    /// Mutable access to the shared taskbar behavior engine when one is attached.
+    pub fn behavior_mut(&mut self) -> Option<&mut TaskbarBehaviorEngine> {
+        self.behavior.as_deref_mut()
+    }
+
+    /// Mutable access to the helper manager when one is attached.
+    pub fn helper_mut(&mut self) -> Option<&mut HelperManager> {
+        self.helper.as_deref_mut()
     }
 
     /// Current OS compatibility report.
