@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use super::catalog::planned_features;
 use super::lifecycle::{
-    Availability, FeatureError, FeatureHost, FeatureMetadata, FeatureRuntime, FeatureState,
+    Availability, FeatureError, FeatureHost, FeatureMetadata, FeaturePreset, FeatureRuntime,
+    FeatureState,
 };
 use crate::config::{AppConfig, StoredFeatureConfig};
 
@@ -28,6 +29,7 @@ pub struct FeatureEntry {
     state: FeatureState,
     settings: Value,
     default_settings: Value,
+    presets: Vec<FeaturePreset>,
 }
 
 impl FeatureEntry {
@@ -39,17 +41,20 @@ impl FeatureEntry {
             state: FeatureState::Disabled,
             settings: default_settings.clone(),
             default_settings,
+            presets: Vec::new(),
         }
     }
 
     fn with_runtime(metadata: FeatureMetadata, runtime: Box<dyn FeatureRuntime>) -> Self {
         let default_settings = runtime.default_settings();
+        let presets = runtime.presets();
         Self {
             metadata,
             runtime: Some(runtime),
             state: FeatureState::Disabled,
             settings: default_settings.clone(),
             default_settings,
+            presets,
         }
     }
 
@@ -71,6 +76,11 @@ impl FeatureEntry {
     /// Default settings supplied by the backend (empty object for placeholders).
     pub fn default_settings(&self) -> &Value {
         &self.default_settings
+    }
+
+    /// Presets advertised by the backend (empty for placeholders).
+    pub fn presets(&self) -> &[FeaturePreset] {
+        &self.presets
     }
 
     /// Declared availability.
@@ -630,12 +640,12 @@ mod tests {
     #[test]
     fn unsupported_catalog_feature_cannot_be_enabled() {
         let mut registry = FeatureRegistry::with_catalog();
-        assert!(registry.get("taskbar.appearance").is_some());
+        assert!(registry.get("taskbar.size").is_some());
 
-        let result = with_host(|host| registry.set_enabled("taskbar.appearance", true, host));
+        let result = with_host(|host| registry.set_enabled("taskbar.size", true, host));
 
         assert!(matches!(result, Err(FeatureError::Unavailable { .. })));
-        let entry = registry.get("taskbar.appearance").expect("catalog entry");
+        let entry = registry.get("taskbar.size").expect("catalog entry");
         assert_eq!(entry.state(), &FeatureState::Disabled);
         assert!(!entry.state().is_enabled());
     }
@@ -782,7 +792,7 @@ mod tests {
         let mut registry = FeatureRegistry::with_catalog();
         let mut config = AppConfig::default();
         config.features.insert(
-            "taskbar.appearance".into(),
+            "taskbar.size".into(),
             StoredFeatureConfig::new(true, json!({})),
         );
         config.features.insert(
@@ -795,15 +805,15 @@ mod tests {
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.feature_id == "taskbar.appearance")
+                .any(|issue| issue.feature_id == "taskbar.size")
         );
         let stored = config
             .features
-            .get("taskbar.appearance")
+            .get("taskbar.size")
             .expect("sanitized entry");
         assert!(!stored.enabled);
         assert_eq!(
-            registry.get("taskbar.appearance").expect("entry").state(),
+            registry.get("taskbar.size").expect("entry").state(),
             &FeatureState::Disabled
         );
 

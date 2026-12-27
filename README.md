@@ -4,8 +4,9 @@ Omnimizo is an independent native Windows 11 customization app written in Rust. 
 the real Windows taskbar and shell UI; it does not ship a third-party plugin runtime or a
 replacement taskbar.
 
-> Status: Phase 2 interface and theme engine. Shell modifications are not implemented yet, and
-> every catalogued feature is reported as unavailable until a real backend exists.
+> Status: Phase 3 native taskbar appearance engine (experimental). Four taskbar appearance
+> features are backed by an out-of-process engine that modifies the real taskbar windows; all
+> other catalogued features remain honestly marked unavailable until a real backend exists.
 
 ## Tech stack
 
@@ -34,9 +35,11 @@ The signed-in maintainer workflow for Omnimizo uses CI as the build and test run
 - `src/theme.rs` — dark and light palettes, accent presets, egui style application
 - `src/ui/` — sidebar, dashboard, search, favorites, feature detail, settings, diagnostics
 - `src/runtime/` — per-user paths, local rolling logs, single-instance mutex
-- `src/platform/` — Windows build detection, compatibility classification, native dialogs
+- `src/platform/` — Windows build detection, compatibility classification, native dialogs,
+  and the out-of-process taskbar appearance engine (`taskbar/`)
 - `src/config/` — versioned JSON schema, migrations, atomic store, recovery, import/export
-- `src/features/` — feature catalog, registry, lifecycle contract, runtime states
+- `src/features/` — feature catalog, registry, lifecycle contract, runtime states, built-in
+  taskbar backends (`builtin.rs`)
 - `src/error.rs` — application and configuration errors
 - `.github/workflows/ci.yml` — Windows CI and artifact upload
 - `docs/superpowers/specs/` — approved design
@@ -52,8 +55,8 @@ The signed-in maintainer workflow for Omnimizo uses CI as the build and test run
 - Windows 11 24H2 (26100) and 25H2 (26200) are the tested baselines; newer builds start
   with a "feature checks required" note, and older builds or non-x64 targets are reported
   as unsupported.
-- The catalog is in place and every feature is honestly shown as unavailable until its
-  native backend is implemented.
+- The catalog is in place. Features with a real backend are marked Experimental;
+  everything else is honestly shown as unavailable with the reason.
 
 ## Phase 2 interface and theme engine
 
@@ -77,11 +80,42 @@ The signed-in maintainer workflow for Omnimizo uses CI as the build and test run
 - System diagnostics shows compatibility, schema version, configuration health, startup
   warnings, feature counts, and any currently applied or errored features.
 
+## Phase 3 native taskbar appearance engine
+
+Four features are backed by an out-of-process engine that acts only on native taskbar windows
+(`Shell_TrayWnd` and `Shell_SecondaryTrayWnd`) reported by the shell:
+
+- **Taskbar background** (`taskbar.appearance`): transparent, blur, acrylic, or solid accent
+  policy with sRGB colour, opacity, and presets.
+- **Floating taskbar** (`taskbar.floating`): an inset rounded window region scaled by each
+  taskbar's DPI, with compact, floating, and pill presets.
+- **Per-monitor taskbar** (`taskbar.per_monitor`): overrides keyed by monitor device name and
+  a secondary-taskbar fallback, with presets.
+- **Dynamic appearance** (`taskbar.dynamic`): overrides while a foreground window is
+  maximized or the native Start menu is open, with presets.
+
+The feature detail page exposes named preset buttons for each backend that are applied
+through the same validated settings pipeline as stored configuration.
+
+Resolution order per taskbar window is: named monitor override, secondary override
+(non-primary taskbars), active dynamic condition (Start open before maximized), then the base
+background. The engine caches the last applied accent and region per window and owner process,
+polls every 500 ms while active to recover from Explorer restarts and monitor or condition
+changes, and restores both the accent policy and window region when every component is
+cleared or on exit.
+
+These backends are **Experimental**: the accent call is an undocumented-by-contract user32
+export resolved at runtime, and visual results can differ between shell builds. They are
+compatibility-gated (the four features become unavailable with the compatibility reason when
+the Windows check fails), require no administrator rights, avoid injecting code into Explorer,
+and never substitute an Omnimizo-owned taskbar. Every remaining catalog feature stays
+unavailable until its own real backend exists.
+
 ## Roadmap
 
 - Phase 1: foundation, configuration, feature registry, CI
 - Phase 2: full interface and theme engine
-- Phase 3: native taskbar appearance engine
+- Phase 3: native taskbar appearance engine (current)
 - Phases 4–8: native shell features, helper infrastructure, recovery, packaging
 
 See `docs/superpowers/specs/2026-12-27-omnimizo-design.md` for the design and feasibility

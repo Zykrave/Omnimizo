@@ -96,6 +96,13 @@ pub enum Action {
         /// Feature ID.
         id: String,
     },
+    /// Replace a feature's settings, for example when applying a preset.
+    UpdateFeatureSettings {
+        /// Feature ID.
+        id: String,
+        /// Canonical settings payload supplied by the backend preset.
+        settings: serde_json::Value,
+    },
     /// Apply a parsed, migrated imported configuration.
     ApplyImported(AppConfig),
     /// Flush the pending configuration save immediately.

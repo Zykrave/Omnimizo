@@ -7,6 +7,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::platform::CompatibilityReport;
+use crate::platform::taskbar::TaskbarEngine;
 use crate::runtime::AppPaths;
 
 /// Stable identifier for a feature, for example `taskbar.appearance`.
@@ -351,10 +352,41 @@ pub enum FeatureError {
     },
 }
 
+/// Named preset for a feature's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeaturePreset {
+    /// Stable identifier used by the UI and tests.
+    pub id: String,
+    /// Short button label.
+    pub label: String,
+    /// Longer explanation shown on hover.
+    pub description: String,
+    /// Canonical settings JSON applied when the preset is chosen.
+    pub settings: Value,
+}
+
+impl FeaturePreset {
+    /// Construct a preset from static text and canonical settings JSON.
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        description: impl Into<String>,
+        settings: Value,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            description: description.into(),
+            settings,
+        }
+    }
+}
+
 /// Safe context handed to feature backends. Backends never reach into UI or app state.
 pub struct FeatureHost<'a> {
     compatibility: &'a CompatibilityReport,
     paths: &'a AppPaths,
+    taskbar: Option<&'a mut TaskbarEngine>,
 }
 
 impl<'a> FeatureHost<'a> {
@@ -363,7 +395,19 @@ impl<'a> FeatureHost<'a> {
         Self {
             compatibility,
             paths,
+            taskbar: None,
         }
+    }
+
+    /// Attach the shared taskbar appearance engine.
+    pub fn with_taskbar(mut self, taskbar: &'a mut TaskbarEngine) -> Self {
+        self.taskbar = Some(taskbar);
+        self
+    }
+
+    /// Mutable access to the shared taskbar appearance engine when one is attached.
+    pub fn taskbar_mut(&mut self) -> Option<&mut TaskbarEngine> {
+        self.taskbar.as_deref_mut()
     }
 
     /// Current OS compatibility report.
@@ -398,6 +442,11 @@ pub trait FeatureRuntime: Send {
     /// Validate and normalize settings, returning the canonical value to persist.
     fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
         Ok(settings.clone())
+    }
+
+    /// Named presets offered by the detail page for quick configuration.
+    fn presets(&self) -> Vec<FeaturePreset> {
+        Vec::new()
     }
 
     /// Enable the feature and apply the supplied settings.

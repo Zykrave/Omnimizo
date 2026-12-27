@@ -1,10 +1,11 @@
 //! Planned feature catalog.
 //!
-//! Every entry starts as unavailable. A later phase upgrades an entry only after a real,
-//! reversible backend exists; the catalog is the single place where planned capabilities are
-//! declared to the registry and UI.
+//! Entries whose native backend exists are reported as Experimental and wired to a runtime
+//! by `features::builtin`. Every other entry stays unavailable with the reason it cannot be
+//! offered yet; the catalog is the single place where planned capabilities are declared to
+//! the registry and UI.
 
-use super::lifecycle::{Category, FeatureMetadata, Restoration};
+use super::lifecycle::{Availability, Category, FeatureMetadata, Restoration};
 
 /// All Omnimizo features in display order.
 pub fn planned_features() -> Vec<FeatureMetadata> {
@@ -21,28 +22,32 @@ pub fn planned_features() -> Vec<FeatureMetadata> {
             "Transparent, acrylic, blurred, or solid native taskbar backgrounds with custom colour and opacity.",
             TaskbarAppearance,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "taskbar.floating",
             "Floating taskbar",
             "Inset the native taskbar from screen edges with rounded corners and configurable margins.",
             TaskbarAppearance,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "taskbar.per_monitor",
             "Per-monitor taskbar",
             "Give each connected monitor its own native taskbar appearance and preset.",
             TaskbarAppearance,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "taskbar.dynamic",
             "Dynamic appearance",
-            "Switch taskbar appearance automatically for maximised windows, Start, and Search.",
+            "Switch taskbar appearance automatically for maximised windows and the Start menu.",
             TaskbarAppearance,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         // Taskbar behavior
         FeatureMetadata::planned(
             "taskbar.auto_hide",
@@ -267,14 +272,28 @@ mod tests {
     }
 
     #[test]
-    fn phase_one_catalog_features_are_unavailable() {
-        for feature in planned_features() {
-            assert!(
-                !feature.availability.is_available(),
-                "{} must not be advertised before a backend exists",
-                feature.id
-            );
-            assert!(feature.availability.reason().is_some());
+    fn catalog_marks_only_backed_features_available() {
+        const BACKED_IDS: [&str; 4] = [
+            "taskbar.appearance",
+            "taskbar.floating",
+            "taskbar.per_monitor",
+            "taskbar.dynamic",
+        ];
+        let features = planned_features();
+        let mut backed = 0;
+        for feature in &features {
+            if BACKED_IDS.contains(&feature.id.as_str()) {
+                assert_eq!(feature.availability, Availability::Experimental);
+                backed += 1;
+            } else {
+                assert!(
+                    !feature.availability.is_available(),
+                    "{} must not be advertised before a backend exists",
+                    feature.id
+                );
+                assert!(feature.availability.reason().is_some());
+            }
         }
+        assert_eq!(backed, BACKED_IDS.len());
     }
 }

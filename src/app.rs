@@ -7,6 +7,7 @@ use eframe::egui;
 use crate::config::{AppConfig, ConfigStore, LoadStatus, ThemeMode};
 use crate::error::OmnimizoError;
 use crate::features::{FeatureHost, FeatureIssue, FeatureRegistry};
+use crate::platform::taskbar::{POLL_INTERVAL, TaskbarEngine};
 use crate::platform::{self, CompatibilityReport};
 use crate::runtime::{self, APPLICATION_INSTANCE_NAME, AppPaths, InstanceError, SingleInstance};
 use crate::theme::{self, Palette};
@@ -20,6 +21,7 @@ struct Startup {
     paths: AppPaths,
     compatibility: CompatibilityReport,
     registry: FeatureRegistry,
+    taskbar: TaskbarEngine,
     state: UiState,
     load_status: LoadStatus,
     warnings: Vec<String>,
@@ -36,9 +38,10 @@ impl Startup {
         let mut warnings = outcome.warnings;
         let mut config = outcome.config;
 
-        let mut registry = FeatureRegistry::with_catalog();
+        let mut registry = crate::features::builtin::build_registry(&compatibility);
+        let mut taskbar = TaskbarEngine::new();
         let issues = {
-            let mut host = FeatureHost::new(&compatibility, &paths);
+            let mut host = FeatureHost::new(&compatibility, &paths).with_taskbar(&mut taskbar);
             registry.apply_config(&mut config, &mut host)
         };
 
@@ -74,6 +77,7 @@ impl Startup {
             paths,
             compatibility,
             registry,
+            taskbar,
             state,
             load_status: outcome.status,
             warnings,
@@ -88,6 +92,7 @@ pub struct OmnimizoApp {
     store: ConfigStore,
     compatibility: CompatibilityReport,
     registry: FeatureRegistry,
+    taskbar: TaskbarEngine,
     state: UiState,
     load_status: LoadStatus,
     warnings: Vec<String>,
@@ -108,6 +113,7 @@ impl OmnimizoApp {
             store,
             compatibility: startup.compatibility,
             registry: startup.registry,
+            taskbar: startup.taskbar,
             state: startup.state,
             load_status: startup.load_status,
             warnings: startup.warnings,
@@ -126,6 +132,14 @@ impl OmnimizoApp {
             self.applied_theme = theme_mode;
             self.applied_accent = accent;
             ctx.request_repaint();
+        }
+    }
+
+    /// Poll the taskbar engine for Explorer restarts, monitor changes, and dynamic rules.
+    fn tick_taskbar(&mut self, ctx: &egui::Context) {
+        self.taskbar.poll();
+        if self.taskbar.needs_poll() {
+            ctx.request_repaint_after(POLL_INTERVAL);
         }
     }
 
@@ -169,7 +183,8 @@ impl OmnimizoApp {
         match action {
             Action::ToggleFeature { id, enabled } => {
                 let result = {
-                    let mut host = FeatureHost::new(&self.compatibility, &self.paths);
+                    let mut host = FeatureHost::new(&self.compatibility, &self.paths)
+                        .with_taskbar(&mut self.taskbar);
                     self.registry.set_enabled(&id, enabled, &mut host)
                 };
                 self.registry.sync_config(&mut self.state.config);
@@ -192,7 +207,8 @@ impl OmnimizoApp {
             }
             Action::ResetFeatureSettings { id } => {
                 let result = {
-                    let mut host = FeatureHost::new(&self.compatibility, &self.paths);
+                    let mut host = FeatureHost::new(&self.compatibility, &self.paths)
+                        .with_taskbar(&mut self.taskbar);
                     self.registry.reset_settings(&id, &mut host)
                 };
                 self.registry.sync_config(&mut self.state.config);
@@ -201,6 +217,21 @@ impl OmnimizoApp {
                     Ok(()) => self
                         .state
                         .set_notice(NoticeKind::Success, "Feature settings reset to defaults."),
+                    Err(error) => self.state.set_notice(NoticeKind::Error, error.to_string()),
+                }
+            }
+            Action::UpdateFeatureSettings { id, settings } => {
+                let result = {
+                    let mut host = FeatureHost::new(&self.compatibility, &self.paths)
+                        .with_taskbar(&mut self.taskbar);
+                    self.registry.update_settings(&id, settings, &mut host)
+                };
+                self.registry.sync_config(&mut self.state.config);
+                self.state.mark_dirty();
+                match result {
+                    Ok(()) => self
+                        .state
+                        .set_notice(NoticeKind::Success, "Feature settings updated."),
                     Err(error) => self.state.set_notice(NoticeKind::Error, error.to_string()),
                 }
             }
@@ -223,7 +254,8 @@ impl OmnimizoApp {
     /// Restore the currently applied features and then apply an imported configuration.
     fn apply_imported(&mut self, mut config: AppConfig) {
         let (restore_errors, issues) = {
-            let mut host = FeatureHost::new(&self.compatibility, &self.paths);
+            let mut host =
+                FeatureHost::new(&self.compatibility, &self.paths).with_taskbar(&mut self.taskbar);
             let restore_errors = self.registry.restore_all(&mut host);
             let issues = self.registry.apply_config(&mut config, &mut host);
             (restore_errors, issues)
@@ -271,6 +303,7 @@ impl eframe::App for OmnimizoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_theme(ui.ctx());
         self.tick_autosave(ui.ctx());
+        self.tick_taskbar(ui.ctx());
 
         let palette_theme = ui.ctx().theme();
         let palette = Palette::new(
@@ -305,14 +338,23 @@ impl eframe::App for OmnimizoApp {
         // Every feature that was enabled or left in an error state must be restored before
         // the process exits. The persisted desired state is intentionally left untouched so
         // enabled features start again on the next launch.
-        let mut host = FeatureHost::new(&self.compatibility, &self.paths);
-        let errors = self.registry.restore_all(&mut host);
+        let errors = {
+            let mut host =
+                FeatureHost::new(&self.compatibility, &self.paths).with_taskbar(&mut self.taskbar);
+            self.registry.restore_all(&mut host)
+        };
         if errors.is_empty() {
             tracing::info!("all features restored during shutdown");
         } else {
             for error in errors {
                 tracing::error!(%error, "feature restoration failed during shutdown");
             }
+        }
+
+        // Safety net: wipe any leftover accent or window region even if a feature reported a
+        // failed restore.
+        if let Err(error) = self.taskbar.restore() {
+            tracing::error!(%error, "taskbar cleanup failed during shutdown");
         }
     }
 }
@@ -439,7 +481,7 @@ mod tests {
         fs::create_dir_all(paths.roaming_dir()).expect("create roaming dir");
         fs::write(
             paths.config_file(),
-            r#"{"schema_version":1,"features":{"taskbar.appearance":{"enabled":true,"settings":{}}}}"#,
+            r#"{"schema_version":1,"features":{"taskbar.size":{"enabled":true,"settings":{}}}}"#,
         )
         .expect("write config");
 
@@ -447,28 +489,22 @@ mod tests {
 
         assert_eq!(startup.registry.enabled_count(), 0);
         assert_eq!(
-            startup
-                .registry
-                .get("taskbar.appearance")
-                .expect("entry")
-                .state(),
+            startup.registry.get("taskbar.size").expect("entry").state(),
             &crate::features::FeatureState::Disabled
         );
         assert!(
             startup
                 .issues
                 .iter()
-                .any(|issue| issue.feature_id == "taskbar.appearance")
+                .any(|issue| issue.feature_id == "taskbar.size")
         );
 
         let saved: crate::config::AppConfig = serde_json::from_str(
             &fs::read_to_string(paths.config_file()).expect("read repaired config"),
         )
         .expect("parse repaired config");
-        let stored: &StoredFeatureConfig = saved
-            .features
-            .get("taskbar.appearance")
-            .expect("stored feature");
+        let stored: &StoredFeatureConfig =
+            saved.features.get("taskbar.size").expect("stored feature");
         assert!(!stored.enabled);
         assert_eq!(stored.settings, json!({}));
         assert_eq!(saved.schema_version, crate::config::CURRENT_SCHEMA_VERSION);

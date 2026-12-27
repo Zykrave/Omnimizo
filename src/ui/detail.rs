@@ -47,6 +47,7 @@ pub(super) fn show(
     let availability = metadata.availability.clone();
     let feature_state = entry.state().clone();
     let settings = entry.settings().clone();
+    let presets = entry.presets().to_vec();
     let has_runtime = entry.has_runtime();
     let favorite = state.is_favorite(id);
     let mut action: Option<Action> = None;
@@ -67,6 +68,36 @@ pub(super) fn show(
         favorite,
     );
     ui.add_space(10.0);
+
+    if matches!(&availability, Availability::Experimental) {
+        widgets::card(palette, 14)
+            .fill(widgets::with_alpha(palette.accent, 16))
+            .stroke(Stroke::new(
+                1.0,
+                widgets::with_alpha(palette.accent, 85),
+            ))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("Experimental backend")
+                        .size(14.0)
+                        .strong()
+                        .color(palette.accent),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "This backend changes native taskbar windows from outside Explorer. Shell behaviour can differ between Windows builds, and Omnimizo verifies taskbar window handles before each apply. Changes are restored when the feature is disabled or Omnimizo exits.",
+                        )
+                        .size(13.0)
+                        .color(palette.text),
+                    )
+                    .wrap(),
+                );
+            });
+        ui.add_space(10.0);
+    }
 
     if let Availability::Unsupported(reason) = &availability {
         widgets::card(palette, 14)
@@ -232,10 +263,37 @@ pub(super) fn show(
                 .color(palette.text),
         );
         ui.add_space(4.0);
-        if has_runtime {
+        if has_runtime && availability.is_available() {
             let is_empty = settings
                 .as_object()
                 .is_none_or(|object| object.is_empty());
+            if !presets.is_empty() {
+                ui.label(
+                    RichText::new("Presets")
+                        .size(12.0)
+                        .strong()
+                        .color(palette.secondary),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for preset in &presets {
+                        let clicked = widgets::secondary_button(
+                            ui,
+                            palette,
+                            preset.label.as_str(),
+                        )
+                        .on_hover_text(preset.description.as_str())
+                        .clicked();
+                        if clicked {
+                            action = Some(Action::UpdateFeatureSettings {
+                                id: id.to_owned(),
+                                settings: preset.settings.clone(),
+                            });
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+            }
             if is_empty {
                 ui.add(
                     egui::Label::new(
@@ -268,6 +326,17 @@ pub(super) fn show(
                     action = Some(Action::ResetFeatureSettings { id: id.to_owned() });
                 }
             }
+        } else if has_runtime {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Settings are hidden because this feature is unavailable on this system.",
+                    )
+                    .size(13.0)
+                    .color(palette.secondary),
+                )
+                .wrap(),
+            );
         } else {
             ui.add(
                 egui::Label::new(

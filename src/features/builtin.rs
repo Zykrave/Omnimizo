@@ -1,0 +1,388 @@
+//! Built-in native feature backends wired into the catalog.
+//!
+//! Only features with a real, reversible backend are registered here. The taskbar
+//! appearance group is Experimental: it acts on native taskbar windows from outside Explorer
+//! and may need adjustments on future shell builds. Every other catalog entry stays a
+//! placeholder with its unsupported reason.
+
+use serde_json::Value;
+
+use super::lifecycle::{Availability, FeatureHost, FeaturePreset, FeatureRuntime, RuntimeFailure};
+use super::registry::FeatureRegistry;
+use crate::platform::CompatibilityReport;
+use crate::platform::taskbar::{
+    BackgroundStyle, DynamicStyle, FloatingStyle, MonitorOverrides, TaskbarEngine, TaskbarError,
+    background_presets, default_monitor_overrides, dynamic_presets, floating_presets,
+    monitor_presets,
+};
+
+/// Build the registry used by the application with all real backends attached.
+///
+/// On environments that do not satisfy the Windows 11 x64 compatibility gate the backends
+/// stay attached for inspection but are advertised as unavailable with the compatibility
+/// reason, so they can never be enabled.
+pub fn build_registry(compatibility: &CompatibilityReport) -> FeatureRegistry {
+    let mut registry = FeatureRegistry::with_catalog();
+    let availability = if compatibility.is_supported() {
+        Availability::Experimental
+    } else {
+        Availability::Unsupported(format!(
+            "Taskbar appearance requires Windows 11 24H2 or newer on x64: {}",
+            compatibility.tier.detail()
+        ))
+    };
+
+    let runtimes: [(&str, Box<dyn FeatureRuntime>); 4] = [
+        ("taskbar.appearance", Box::new(TaskbarBackgroundRuntime)),
+        ("taskbar.floating", Box::new(TaskbarFloatingRuntime)),
+        ("taskbar.per_monitor", Box::new(TaskbarMonitorRuntime)),
+        ("taskbar.dynamic", Box::new(TaskbarDynamicRuntime)),
+    ];
+
+    for (id, runtime) in runtimes {
+        let metadata = registry
+            .get(id)
+            .expect("implemented taskbar features are present in the catalog")
+            .metadata()
+            .clone()
+            .with_availability(availability.clone());
+        registry
+            .register(metadata, runtime)
+            .expect("implemented taskbar feature IDs are unique");
+    }
+
+    registry
+}
+
+fn run_taskbar_operation(
+    host: &mut FeatureHost<'_>,
+    operation: impl FnOnce(&mut TaskbarEngine) -> Result<(), TaskbarError>,
+) -> Result<(), RuntimeFailure> {
+    if !host.modifications_allowed() {
+        return Err(RuntimeFailure::new(format!(
+            "this Windows environment is not supported: {}",
+            host.compatibility().tier.detail()
+        )));
+    }
+    let engine = host
+        .taskbar_mut()
+        .ok_or_else(|| RuntimeFailure::new("the taskbar engine is not attached to this host"))?;
+    operation(engine).map_err(|error| RuntimeFailure::new(error.to_string()))
+}
+
+struct TaskbarBackgroundRuntime;
+
+impl FeatureRuntime for TaskbarBackgroundRuntime {
+    fn default_settings(&self) -> Value {
+        BackgroundStyle::default().to_value()
+    }
+
+    fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
+        Ok(BackgroundStyle::from_value(settings)?.to_value())
+    }
+
+    fn presets(&self) -> Vec<FeaturePreset> {
+        background_presets()
+    }
+
+    fn enable(
+        &mut self,
+        settings: &Value,
+        host: &mut FeatureHost<'_>,
+    ) -> Result<(), RuntimeFailure> {
+        let style = BackgroundStyle::from_value(settings).map_err(RuntimeFailure::new)?;
+        run_taskbar_operation(host, |engine| engine.set_background(Some(style)))
+    }
+
+    fn disable(&mut self, host: &mut FeatureHost<'_>) -> Result<(), RuntimeFailure> {
+        run_taskbar_operation(host, |engine| engine.set_background(None))
+    }
+}
+
+struct TaskbarFloatingRuntime;
+
+impl FeatureRuntime for TaskbarFloatingRuntime {
+    fn default_settings(&self) -> Value {
+        FloatingStyle::default().to_value()
+    }
+
+    fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
+        Ok(FloatingStyle::from_value(settings)?.to_value())
+    }
+
+    fn presets(&self) -> Vec<FeaturePreset> {
+        floating_presets()
+    }
+
+    fn enable(
+        &mut self,
+        settings: &Value,
+        host: &mut FeatureHost<'_>,
+    ) -> Result<(), RuntimeFailure> {
+        let style = FloatingStyle::from_value(settings).map_err(RuntimeFailure::new)?;
+        run_taskbar_operation(host, |engine| engine.set_floating(Some(style)))
+    }
+
+    fn disable(&mut self, host: &mut FeatureHost<'_>) -> Result<(), RuntimeFailure> {
+        run_taskbar_operation(host, |engine| engine.set_floating(None))
+    }
+}
+
+struct TaskbarMonitorRuntime;
+
+impl FeatureRuntime for TaskbarMonitorRuntime {
+    fn default_settings(&self) -> Value {
+        default_monitor_overrides().to_value()
+    }
+
+    fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
+        Ok(MonitorOverrides::from_value(settings)?.to_value())
+    }
+
+    fn presets(&self) -> Vec<FeaturePreset> {
+        monitor_presets()
+    }
+
+    fn enable(
+        &mut self,
+        settings: &Value,
+        host: &mut FeatureHost<'_>,
+    ) -> Result<(), RuntimeFailure> {
+        let overrides = MonitorOverrides::from_value(settings).map_err(RuntimeFailure::new)?;
+        run_taskbar_operation(host, |engine| engine.set_overrides(Some(overrides)))
+    }
+
+    fn disable(&mut self, host: &mut FeatureHost<'_>) -> Result<(), RuntimeFailure> {
+        run_taskbar_operation(host, |engine| engine.set_overrides(None))
+    }
+}
+
+struct TaskbarDynamicRuntime;
+
+impl FeatureRuntime for TaskbarDynamicRuntime {
+    fn default_settings(&self) -> Value {
+        DynamicStyle::default().to_value()
+    }
+
+    fn validate_settings(&self, settings: &Value) -> Result<Value, String> {
+        Ok(DynamicStyle::from_value(settings)?.to_value())
+    }
+
+    fn presets(&self) -> Vec<FeaturePreset> {
+        dynamic_presets()
+    }
+
+    fn enable(
+        &mut self,
+        settings: &Value,
+        host: &mut FeatureHost<'_>,
+    ) -> Result<(), RuntimeFailure> {
+        let style = DynamicStyle::from_value(settings).map_err(RuntimeFailure::new)?;
+        run_taskbar_operation(host, |engine| engine.set_dynamic(Some(style)))
+    }
+
+    fn disable(&mut self, host: &mut FeatureHost<'_>) -> Result<(), RuntimeFailure> {
+        run_taskbar_operation(host, |engine| engine.set_dynamic(None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::FeatureError;
+    use crate::platform::{WindowsVersion, classify};
+    use crate::runtime::AppPaths;
+    use serde_json::json;
+    use std::path::Path;
+
+    /// Catalog IDs that have a taskbar appearance backend in this build.
+    const TASKBAR_FEATURE_IDS: [&str; 4] = [
+        "taskbar.appearance",
+        "taskbar.floating",
+        "taskbar.per_monitor",
+        "taskbar.dynamic",
+    ];
+
+    fn compatibility(build: u32) -> CompatibilityReport {
+        let version = WindowsVersion {
+            major: 10,
+            minor: 0,
+            build,
+            revision: Some(1),
+            display_version: Some("test".into()),
+        };
+        classify(Some(&version), true, "x86_64")
+    }
+
+    fn test_paths() -> AppPaths {
+        AppPaths::from_bases(
+            Path::new("C:/tmp/omnimizo-test/roaming"),
+            Path::new("C:/tmp/omnimizo-test/local"),
+        )
+    }
+
+    #[test]
+    fn built_registry_exposes_experimental_taskbar_backends() {
+        let registry = build_registry(&compatibility(26_100));
+        assert_eq!(registry.operational_count(), 4);
+        for id in TASKBAR_FEATURE_IDS {
+            let entry = registry.get(id).expect("taskbar feature");
+            assert_eq!(entry.availability(), &Availability::Experimental);
+            assert!(entry.has_runtime());
+            assert!(entry.is_operational());
+            assert!(!entry.presets().is_empty(), "{id} should offer presets");
+            assert!(entry.default_settings().is_object());
+        }
+        let unsupported = registry.get("taskbar.size").expect("catalog feature");
+        assert!(!unsupported.is_operational());
+        assert!(!unsupported.availability().is_available());
+    }
+
+    #[test]
+    fn unsupported_windows_reports_reason_and_blocks_enable() {
+        let report = compatibility(22_631);
+        let mut registry = build_registry(&report);
+        let paths = test_paths();
+        let mut host = FeatureHost::new(&report, &paths);
+
+        for id in TASKBAR_FEATURE_IDS {
+            let entry = registry.get(id).expect("taskbar feature");
+            assert!(!entry.availability().is_available());
+            assert!(entry.availability().reason().is_some());
+            assert!(!entry.is_operational());
+            let error = registry
+                .set_enabled(id, true, &mut host)
+                .expect_err("unsupported environment must block enabling");
+            assert!(matches!(error, FeatureError::Unavailable { .. }));
+        }
+    }
+
+    #[test]
+    fn runtime_settings_validate_and_reject_invalid_values() {
+        let background = TaskbarBackgroundRuntime;
+        assert!(background.validate_settings(&json!({})).is_ok());
+        assert!(
+            background
+                .validate_settings(&json!({ "opacity": 3.0 }))
+                .is_err()
+        );
+        let normalized = background
+            .validate_settings(&json!({ "opacity": 0.12345 }))
+            .expect("normalized settings");
+        assert_eq!(normalized["opacity"], json!(0.123));
+        assert_eq!(background.presets().len(), 4);
+
+        let floating = TaskbarFloatingRuntime;
+        assert!(
+            floating
+                .validate_settings(&json!({ "margin": 60 }))
+                .is_err()
+        );
+        assert!(
+            floating
+                .validate_settings(&json!({ "margin": 8, "corner_radius": 20 }))
+                .is_ok()
+        );
+        assert!(!floating.presets().is_empty());
+
+        let monitor = TaskbarMonitorRuntime;
+        assert!(monitor.validate_settings(&json!({})).is_err());
+        assert!(
+            monitor
+                .validate_settings(&json!({
+                    "secondary": { "mode": "clear", "opacity": 0.0 }
+                }))
+                .is_ok()
+        );
+        assert!(!monitor.presets().is_empty());
+
+        let dynamic = TaskbarDynamicRuntime;
+        assert!(
+            dynamic
+                .validate_settings(&json!({ "maximized": null, "start_open": null }))
+                .is_err()
+        );
+        assert!(
+            dynamic
+                .validate_settings(&json!({
+                    "maximized": { "mode": "solid", "opacity": 0.9 }
+                }))
+                .is_ok()
+        );
+        assert!(!dynamic.presets().is_empty());
+    }
+
+    #[test]
+    fn filter_operations_fail_without_a_taskbar_engine_and_do_not_enable() {
+        let report = compatibility(26_100);
+        let mut registry = build_registry(&report);
+        let paths = test_paths();
+        let mut host = FeatureHost::new(&report, &paths);
+
+        let error = registry
+            .set_enabled("taskbar.appearance", true, &mut host)
+            .expect_err("a host without the taskbar engine cannot apply changes");
+        assert!(matches!(error, FeatureError::Operation { .. }));
+        assert!(error.to_string().contains("taskbar engine"));
+
+        let entry = registry.get("taskbar.appearance").expect("entry");
+        assert!(!entry.state().is_enabled());
+        assert!(!entry.state().desired_enabled());
+    }
+
+    #[test]
+    fn disabled_feature_settings_normalize_and_reject_invalid_values() {
+        let report = compatibility(26_100);
+        let mut registry = build_registry(&report);
+        let paths = test_paths();
+        let mut host = FeatureHost::new(&report, &paths);
+
+        registry
+            .update_settings(
+                "taskbar.appearance",
+                json!({ "opacity": 0.12345 }),
+                &mut host,
+            )
+            .expect("disabled features validate and store settings without touching Windows");
+        assert_eq!(
+            registry
+                .get("taskbar.appearance")
+                .expect("entry")
+                .settings()["opacity"],
+            json!(0.123)
+        );
+
+        let error = registry
+            .update_settings("taskbar.floating", json!({ "margin": 100 }), &mut host)
+            .expect_err("out-of-range inset must be rejected");
+        assert!(matches!(error, FeatureError::InvalidSettings { .. }));
+        assert_eq!(
+            registry.get("taskbar.floating").expect("entry").settings(),
+            registry
+                .get("taskbar.floating")
+                .expect("entry")
+                .default_settings()
+        );
+    }
+
+    #[test]
+    fn enabling_without_engine_or_supported_environment_fails_cleanly() {
+        let paths = test_paths();
+        let supported = compatibility(26_100);
+        let mut runtime = TaskbarFloatingRuntime;
+        let settings = runtime.default_settings();
+
+        let mut host = FeatureHost::new(&supported, &paths);
+        let error = runtime
+            .enable(&settings, &mut host)
+            .expect_err("no engine is attached to this host");
+        assert!(error.0.contains("taskbar engine"));
+
+        let unsupported = compatibility(22_631);
+        let mut host = FeatureHost::new(&unsupported, &paths);
+        let error = runtime
+            .enable(&settings, &mut host)
+            .expect_err("unsupported environment must fail before touching Windows");
+        assert!(error.0.contains("not supported"));
+    }
+}
