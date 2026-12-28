@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::style::{
@@ -31,8 +32,8 @@ pub enum TaskbarError {
 }
 
 /// Concrete accent policy applied to one taskbar window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct AccentSpec {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccentSpec {
     pub(super) state: i32,
     pub(super) flags: u32,
     pub(super) color: u32,
@@ -73,6 +74,33 @@ fn window_key(target: &TaskbarTarget) -> WindowKey {
 struct AppliedState {
     accent: Option<AccentSpec>,
     region: Option<RoundedRegion>,
+}
+
+/// Serialized record of one modified taskbar window for the recovery journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskbarAppliedRecord {
+    /// Native taskbar window handle.
+    pub hwnd: isize,
+    /// Owning process identifier.
+    pub pid: u32,
+    /// Applied accent policy, if any.
+    pub accent: Option<AccentSpec>,
+    /// Applied window region, if any.
+    pub region: Option<RoundedRegion>,
+}
+
+/// Serializable capture of outstanding taskbar appearance changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TaskbarSnapshot {
+    /// Windows whose appearance was modified by this session.
+    pub applied: Vec<TaskbarAppliedRecord>,
+}
+
+impl TaskbarSnapshot {
+    /// Whether there are no recorded modifications to restore.
+    pub fn is_empty(&self) -> bool {
+        self.applied.is_empty()
+    }
 }
 
 /// Owns the enabled taskbar appearance components and keeps native taskbar windows in sync.
@@ -160,6 +188,87 @@ impl TaskbarEngine {
         self.overrides = None;
         self.dynamic = None;
         self.refresh(true)
+    }
+
+    /// Capture the currently applied appearance changes for crash recovery.
+    pub fn recovery_snapshot(&self) -> TaskbarSnapshot {
+        TaskbarSnapshot {
+            applied: self
+                .applied
+                .iter()
+                .map(|(&(hwnd, pid), state)| TaskbarAppliedRecord {
+                    hwnd,
+                    pid,
+                    accent: state.accent,
+                    region: state.region,
+                })
+                .collect(),
+        }
+    }
+
+    /// Force previously recorded appearance changes back to the default Windows state.
+    ///
+    /// Unlike [`Self::restore`], this works on a fresh engine whose in-memory applied map is
+    /// empty, so it can be used during crash recovery from the recovery journal.
+    pub fn restore_from_snapshot(
+        &mut self,
+        snapshot: &TaskbarSnapshot,
+    ) -> Result<(), TaskbarError> {
+        self.background = None;
+        self.floating = None;
+        self.overrides = None;
+        self.dynamic = None;
+        self.applied.clear();
+        self.next_poll = None;
+        if snapshot.is_empty() {
+            self.last_error = None;
+            return Ok(());
+        }
+
+        if let Err(message) = backend::check_available() {
+            return Err(self.fail(&message));
+        }
+        let targets = match backend::list_taskbar_windows() {
+            Ok(targets) => targets,
+            Err(message) => return Err(self.fail(&message)),
+        };
+        if targets.is_empty() {
+            self.last_error = None;
+            return Ok(());
+        }
+
+        let mut errors = Vec::new();
+        for target in &targets {
+            if let Err(error) = backend::apply_accent(target.hwnd, None) {
+                errors.push(format!("accent on {}: {error}", target_name(target)));
+            }
+            if let Err(error) = backend::apply_region(target.hwnd, None) {
+                errors.push(format!("shape on {}: {error}", target_name(target)));
+            }
+        }
+
+        if errors.is_empty() {
+            self.last_error = None;
+            Ok(())
+        } else {
+            // Keep the recorded entries so the polling loop keeps retrying the restore.
+            self.applied = snapshot
+                .applied
+                .iter()
+                .map(|record| {
+                    (
+                        (record.hwnd, record.pid),
+                        AppliedState {
+                            accent: record.accent,
+                            region: record.region,
+                        },
+                    )
+                })
+                .collect();
+            let message = errors.join("; ");
+            self.last_error = Some(message.clone());
+            Err(TaskbarError::Backend(message))
+        }
     }
 
     /// Periodic maintenance: reapplies after Explorer restarts, monitor changes, and dynamic
@@ -330,5 +439,44 @@ mod tests {
         assert!(engine.restore().is_ok());
         assert!(!engine.needs_poll());
         assert!(engine.last_error().is_none());
+    }
+
+    #[test]
+    fn recovery_snapshot_round_trips_through_json() {
+        let mut engine = TaskbarEngine::new();
+        engine.applied.insert(
+            (0x1234, 99),
+            AppliedState {
+                accent: Some(AccentSpec {
+                    state: 3,
+                    flags: 2,
+                    color: 0x112233,
+                }),
+                region: Some(RoundedRegion {
+                    left: 4,
+                    top: 4,
+                    right: 100,
+                    bottom: 40,
+                    ellipse_width: 16,
+                    ellipse_height: 16,
+                }),
+            },
+        );
+
+        let snapshot = engine.recovery_snapshot();
+        assert!(!snapshot.is_empty());
+        let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+        let restored: TaskbarSnapshot = serde_json::from_str(&json).expect("deserialize snapshot");
+        assert_eq!(restored, snapshot);
+    }
+
+    #[test]
+    fn restoring_an_empty_snapshot_is_a_noop() {
+        let mut engine = TaskbarEngine::new();
+        engine
+            .restore_from_snapshot(&TaskbarSnapshot::default())
+            .expect("empty restore");
+        assert!(!engine.is_active());
+        assert!(!engine.needs_poll());
     }
 }

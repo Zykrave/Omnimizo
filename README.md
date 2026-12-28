@@ -4,13 +4,15 @@ Omnimizo is an independent native Windows 11 customization app written in Rust. 
 the real Windows taskbar and shell UI; it does not ship a third-party plugin runtime or a
 replacement taskbar.
 
-> Status: Phase 6 shell/notification feasibility gates and profile engine (experimental). Ten
-> features are backed by real engines: four taskbar appearance features that modify the real
-> taskbar windows, three taskbar behavior features, and three Start menu / File Explorer
-> settings that use documented per-user Windows registry values with capture and restore.
-> Named feature-set profiles are saved in configuration schema version 3. All other
-> catalogued features remain honestly marked unavailable with a reason until a real backend
-> exists.
+> Status: v1.0.0 — Phases 1–8 complete (native backends remain honestly marked Experimental
+> until verified on a real Windows 11 desktop). Ten features are backed by real engines: four
+> taskbar appearance features that modify the real taskbar windows, three taskbar behavior
+> features, and three Start menu / File Explorer settings that use documented per-user Windows
+> registry values with capture and restore. Named feature-set profiles and general application
+> preferences live in configuration schema version 4. Phase 7 adds the crash-recovery journal,
+> `--safe-mode`, system tray icon, per-user startup registration, and read-only GitHub update
+> checks; Phase 8 adds portable, per-user MSI (WiX v5), and MSIX packaging in CI and tagged
+> releases. All other catalogued features remain honestly marked Unsupported with a reason.
 
 ## Tech stack
 
@@ -30,7 +32,13 @@ runner, which performs:
 4. `cargo test --workspace --locked`
 5. `cargo build --release --locked -p omnimizo-helper`
 6. `cargo build --release --locked`
-7. Uploads the portable artifact `omnimizo-windows-x64` from the workflow run.
+7. Installs WiX Toolset v5 and runs `packaging/build-packages.ps1` to produce unsigned
+   portable (`.zip`), per-user MSI (`.msi`), and MSIX (`.msix`) packages
+8. Uploads `omnimizo-windows-x64` and `omnimizo-installers-windows-x64` from the workflow run.
+
+Tagged releases (`v*`) run `.github/workflows/release.yml`, verify the tag matches
+`Cargo.toml`, optionally sign artifacts when signing secrets are configured, generate
+`SHA256SUMS.txt`, and publish a GitHub Release. See [docs/SIGNING.md](docs/SIGNING.md).
 
 The same commands can be run locally by contributors who want to build on their machine.
 The signed-in maintainer workflow for Omnimizo uses CI as the build and test runner.
@@ -52,19 +60,26 @@ unavailable.
 - `src/theme.rs` — dark and light palettes, accent presets, egui style application
 - `src/ui/` — sidebar, dashboard, search, favorites, profiles, feature detail, settings,
   diagnostics
-- `src/runtime/` — per-user paths, local rolling logs, single-instance mutex
+- `src/runtime/` — per-user paths, local rolling logs, single-instance mutex, crash-recovery
+  journal (`recovery.rs`)
 - `src/platform/` — Windows build detection, compatibility classification, native dialogs,
   the out-of-process taskbar appearance engine (`taskbar/`), the native taskbar behavior
   engine (`taskbar_behavior/`), the per-user Start menu and Explorer settings engine
-  (`shell_settings/`), and in-process helper management (`helper/`)
+  (`shell_settings/`), in-process helper management (`helper/`), per-user startup
+  registration (`startup.rs`), notification-area tray icon (`tray.rs`), and WinHTTP update
+  checker (`updater.rs`)
 - `crates/omnimizo-helper/` — Omnimizo's own in-process helper DLL (ABI v1)
 - `build.rs` — embeds the built helper DLL into the app without failing when it is absent
-- `src/config/` — versioned JSON schema, migrations, atomic store, recovery, import/export
+- `src/config/` — versioned JSON schema (v4), migrations, atomic store, recovery, import/export
 - `src/features/` — feature catalog, registry, lifecycle contract, runtime states, built-in
   taskbar and shell-settings backends (`builtin.rs`)
 - `src/profiles/` — saved feature-set snapshots: save, apply, delete, and restore-first switch
 - `src/error.rs` — application and configuration errors
-- `.github/workflows/ci.yml` — Windows CI and artifact upload
+- `packaging/` — WiX v5 per-user MSI definition, MSIX manifest, and packaging script
+- `.github/workflows/ci.yml` — Windows CI checks, build, and unsigned installer packaging
+- `.github/workflows/release.yml` — tag-triggered release build, optional signing, checksums,
+  and GitHub Release publishing
+- `docs/SIGNING.md` — Authenticode signing, local MSIX sideloading, and release secret docs
 - `docs/superpowers/specs/` — approved design
 - `docs/superpowers/plans/` — implementation plans
 
@@ -234,6 +249,48 @@ The profile engine adds saved feature-set snapshots:
 - Profiles are stored in the autosaved per-user configuration and require no administrator
   rights.
 
+## Phase 7 recovery, safe mode, tray, startup, and update checks
+
+- **Crash-recovery journal** (`%LOCALAPPDATA%\Omnimizo\recovery-journal.json`): records the
+  current session identity, active feature IDs, and captured original values for the taskbar
+  appearance, taskbar behavior, and shell-settings engines before and after mutating actions.
+  Exit marks the journal clean only when every feature restore and engine safety net succeeds.
+- **Automatic crash recovery & `--safe-mode`**: if the previous session left an unclean
+  journal, startup force-restores recorded engine snapshots, disables previously active and
+  enabled features in config, saves the config, and enters crash-recovery safe mode. Launching
+  with `--safe-mode` skips applying configured features and enters safe mode for the session.
+  While safe mode is active, feature toggles, presets, resets, profile Apply, and import-apply
+  are locked in both the UI and the registry/host. A **Leave safe mode** control in the
+  banner and diagnostics card clears safe mode and applies the stored configuration.
+- **Notification-area tray icon**: native `Shell_NotifyIconW` icon on a hidden message-only
+  window with left-click Open and right-click Open/Exit menu. Enabling **Close to notification
+  area** hides the window to the tray on close instead of exiting; polling continues while
+  hidden so Open and Exit still work.
+- **Start with Windows**: per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` entry
+  (`Omnimizo`) synced from `config.general.start_with_windows` (default `false`), with no
+  administrator rights required. Failures revert the setting and surface a warning.
+- **Update checks**: opt-in read-only HTTPS check against the public GitHub latest-release API
+  via WinHTTP (`check_updates_on_startup` defaults to `false`). Manual checks are always
+  available under **Settings → Updates** with a link to open the release page in a browser.
+  Omnimizo never downloads or installs updates automatically.
+- **Configuration schema version 4**: adds `general` (`start_with_windows`, `close_to_tray`,
+  `check_updates_on_startup`), all defaulting to `false`. Version 0–3 files migrate
+  automatically on load and import.
+
+## Phase 8 packaging, signing docs, and release workflow
+
+- Versions bumped to `1.0.0` across `omnimizo` and `omnimizo-helper`.
+- `packaging/wix/omnimizo.wxs` builds a per-user WiX v5 MSI installing into
+  `%LOCALAPPDATA%\Programs\Omnimizo` with a Start menu shortcut (no admin required).
+- `packaging/msix/AppxManifest.xml` packs an x64 `runFullTrust` MSIX with `makeappx.exe` and
+  generated icon assets.
+- CI uploads unsigned portable, `.zip`, `.msi`, and `.msix` artifacts on every run.
+- `.github/workflows/release.yml` runs on `v*` tags, verifies the tag matches `Cargo.toml`,
+  builds all packages, optionally signs `.exe`, `.msi`, and `.msix` when GitHub signing
+  secrets are configured, generates `SHA256SUMS.txt`, and publishes a GitHub Release.
+- [docs/SIGNING.md](docs/SIGNING.md) documents Authenticode signing, local self-signed MSIX
+  sideloading, and why unsigned CI MSIX packages cannot be installed directly without signing.
+
 ## Roadmap
 
 - Phase 1: foundation, configuration, feature registry, CI
@@ -241,8 +298,9 @@ The profile engine adds saved feature-set snapshots:
 - Phase 3: native taskbar appearance engine
 - Phase 4: native taskbar behavior + helper infrastructure
 - Phase 5: Start menu and File Explorer feasibility gates
-- Phase 6: shell/notification feasibility gates and profile engine (current)
-- Phases 7–8: tray and recovery, packaging
+- Phase 6: shell/notification feasibility gates and profile engine
+- Phase 7: tray, startup, safe mode, recovery journal, update checks
+- Phase 8: packaging (portable, MSI, MSIX), signing docs, release workflow (v1.0.0)
 
 See `docs/superpowers/specs/2026-12-27-omnimizo-design.md` for the design and feasibility
 policy. Features that cannot be implemented natively and reversibly are marked Unsupported

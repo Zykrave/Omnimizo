@@ -17,8 +17,8 @@ use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
 
 use crate::config::{AppConfig, LoadStatus, ThemeMode, UiConfig};
 use crate::features::{Category, FeatureIssue, FeatureRegistry};
-use crate::platform::CompatibilityReport;
-use crate::runtime::AppPaths;
+use crate::platform::{CompatibilityReport, UpdateState};
+use crate::runtime::{AppPaths, SafeModeInfo};
 use crate::theme::Palette;
 
 /// Current page in the main content area.
@@ -126,6 +126,15 @@ pub enum Action {
     ApplyImported(AppConfig),
     /// Flush the pending configuration save immediately.
     SaveNow,
+    /// Leave safe mode and apply the stored configuration.
+    LeaveSafeMode,
+    /// Start a manual GitHub release check.
+    CheckForUpdates,
+    /// Enable or disable the per-user Windows startup registration.
+    SetStartWithWindows {
+        /// Requested startup state.
+        enabled: bool,
+    },
 }
 
 /// Working copy of configuration and per-window interface state.
@@ -233,6 +242,8 @@ pub(crate) struct UiView<'a> {
     pub load_status: &'a LoadStatus,
     pub warnings: &'a [String],
     pub issues: &'a [FeatureIssue],
+    pub safe_mode: Option<&'a SafeModeInfo>,
+    pub update_state: &'a UpdateState,
 }
 
 /// Render the whole window: sidebar plus the active page.
@@ -271,6 +282,14 @@ pub(crate) fn render(
                         .inner_margin(Margin::symmetric(26, 22))
                         .show(ui, |ui| {
                             top_bar(ui, state, view, palette);
+
+                            if let Some(safe_mode) = view.safe_mode {
+                                if let Some(safe_action) = safe_mode_banner(ui, palette, safe_mode)
+                                {
+                                    action = Some(safe_action);
+                                }
+                                ui.add_space(8.0);
+                            }
 
                             if let Some(error) = state.save_error.clone() {
                                 widgets::card(palette, 12)
@@ -336,6 +355,14 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>, palette: Palette
                 .color(palette.text),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if view.safe_mode.is_some() {
+                widgets::pill(
+                    ui,
+                    "Safe mode",
+                    palette.warning,
+                    widgets::with_alpha(palette.warning, 32),
+                );
+            }
             if state.dirty && state.save_error.is_none() {
                 widgets::pill(ui, "Saving...", palette.secondary, palette.elevated);
             } else if state.save_error.is_some() {
@@ -360,6 +387,44 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>, palette: Palette
         });
     });
     ui.add_space(14.0);
+}
+
+fn safe_mode_banner(ui: &mut Ui, palette: Palette, safe_mode: &SafeModeInfo) -> Option<Action> {
+    let mut action = None;
+    let tone = palette.warning;
+    egui::Frame::new()
+        .fill(widgets::with_alpha(tone, 24))
+        .stroke(Stroke::new(1.0, widgets::with_alpha(tone, 110)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                widgets::status_dot(ui, tone);
+                ui.label(
+                    RichText::new("Safe mode active")
+                        .strong()
+                        .color(palette.text),
+                );
+                ui.label(RichText::new(safe_mode.message.as_str()).color(palette.text));
+            });
+            if !safe_mode.recovered_features.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Disabled after crash recovery: {}",
+                        safe_mode.recovered_features.join(", ")
+                    ))
+                    .size(12.0)
+                    .color(palette.text),
+                );
+            }
+            ui.add_space(6.0);
+            if widgets::secondary_button(ui, palette, "Leave safe mode").clicked() {
+                action = Some(Action::LeaveSafeMode);
+            }
+        });
+    action
 }
 
 fn notice_banner(ui: &mut Ui, state: &mut UiState, palette: Palette, notice: &Notice) {

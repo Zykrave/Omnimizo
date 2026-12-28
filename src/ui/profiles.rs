@@ -21,7 +21,7 @@ pub(super) fn show(
     );
     save_card(ui, palette, state, &mut action);
     ui.add_space(14.0);
-    list_card(ui, palette, state, &mut action);
+    list_card(ui, palette, state, view, &mut action);
     action
 }
 
@@ -64,7 +64,13 @@ fn save_card(ui: &mut Ui, palette: Palette, state: &mut UiState, action: &mut Op
     });
 }
 
-fn list_card(ui: &mut Ui, palette: Palette, state: &UiState, action: &mut Option<Action>) {
+fn list_card(
+    ui: &mut Ui,
+    palette: Palette,
+    state: &UiState,
+    view: &UiView<'_>,
+    action: &mut Option<Action>,
+) {
     let profiles: Vec<(String, usize, usize, bool)> = state
         .config
         .profiles
@@ -94,6 +100,19 @@ fn list_card(ui: &mut Ui, palette: Palette, state: &UiState, action: &mut Option
             )
             .wrap(),
         );
+        if view.safe_mode.is_some() {
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Applying profiles is locked while safe mode is active. Leave safe mode first.",
+                    )
+                    .size(12.0)
+                    .color(palette.warning),
+                )
+                .wrap(),
+            );
+        }
         ui.add_space(8.0);
         if profiles.is_empty() {
             ui.add(
@@ -140,7 +159,13 @@ fn list_card(ui: &mut Ui, palette: Palette, state: &UiState, action: &mut Option
                                 .size(12.0)
                                 .color(palette.secondary),
                         );
-                        if widgets::small_button(ui, palette, "Apply", false).clicked() {
+                        let apply = widgets::small_button(ui, palette, "Apply", false);
+                        let apply = if view.safe_mode.is_some() {
+                            apply.on_hover_text("Locked while safe mode is active.")
+                        } else {
+                            apply
+                        };
+                        if apply.clicked() && view.safe_mode.is_none() {
                             *action = Some(Action::ApplyProfile { name: name.clone() });
                         }
                         if widgets::small_button(ui, palette, "Delete", false).clicked() {

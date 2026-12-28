@@ -235,6 +235,15 @@ fn compatibility_card(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>, palet
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
+            if view.safe_mode.is_some() {
+                widgets::pill(
+                    ui,
+                    "Safe mode active",
+                    palette.warning,
+                    widgets::with_alpha(palette.warning, 32),
+                );
+                ui.add_space(6.0);
+            }
             ui.horizontal(|ui| {
                 widgets::status_dot(ui, dot);
                 ui.label(

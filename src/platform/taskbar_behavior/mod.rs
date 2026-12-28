@@ -15,7 +15,8 @@ mod win32;
 mod win32;
 
 pub use engine::{
-    AutoHideState, BehaviorBackend, BehaviorError, RegistryValue, TaskbarBehaviorEngine,
+    AppliedAutoHide, AppliedRegistry, AutoHideState, BehaviorBackend, BehaviorError,
+    BehaviorSnapshot, RegistryValue, TaskbarBehaviorEngine,
 };
 pub use settings::{
     AlignmentSettings, AutoHideSettings, SizeSettings, TaskbarAlignment, TaskbarSize,

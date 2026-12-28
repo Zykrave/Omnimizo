@@ -50,6 +50,7 @@ pub(super) fn show(
     let presets = entry.presets().to_vec();
     let has_runtime = entry.has_runtime();
     let favorite = state.is_favorite(id);
+    let safe_mode = view.safe_mode.is_some();
     let mut action: Option<Action> = None;
 
     if widgets::secondary_button(ui, palette, "Back").clicked() {
@@ -175,7 +176,7 @@ pub(super) fn show(
         ui.add_space(10.0);
     }
 
-    let can_toggle = availability.is_available() && has_runtime;
+    let can_toggle = availability.is_available() && has_runtime && !safe_mode;
     widgets::card(palette, 18).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -196,10 +197,14 @@ pub(super) fn show(
                         });
                     }
                 } else {
-                    let reason = match &availability {
-                        Availability::Unsupported(reason) => reason.clone(),
-                        Availability::Supported | Availability::Experimental => {
-                            "No backend implementation is attached to this feature.".into()
+                    let reason = if safe_mode {
+                        "Safe mode is active. Leave safe mode before changing features.".into()
+                    } else {
+                        match &availability {
+                            Availability::Unsupported(reason) => reason.clone(),
+                            Availability::Supported | Availability::Experimental => {
+                                "No backend implementation is attached to this feature.".into()
+                            }
                         }
                     };
                     switch.on_hover_text(format!("Disabled: {reason}"));
@@ -263,6 +268,19 @@ pub(super) fn show(
                 .color(palette.text),
         );
         ui.add_space(4.0);
+        if safe_mode {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Feature settings are locked while safe mode is active. Leave safe mode to change presets or reset settings.",
+                    )
+                    .size(12.0)
+                    .color(palette.warning),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+        }
         if has_runtime && availability.is_available() {
             let is_empty = settings
                 .as_object()
@@ -277,14 +295,14 @@ pub(super) fn show(
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for preset in &presets {
-                        let clicked = widgets::secondary_button(
-                            ui,
-                            palette,
-                            preset.label.as_str(),
-                        )
-                        .on_hover_text(preset.description.as_str())
-                        .clicked();
-                        if clicked {
+                        let response =
+                            widgets::secondary_button(ui, palette, preset.label.as_str());
+                        let response = if safe_mode {
+                            response.on_hover_text("Locked while safe mode is active.")
+                        } else {
+                            response.on_hover_text(preset.description.as_str())
+                        };
+                        if response.clicked() && !safe_mode {
                             action = Some(Action::UpdateFeatureSettings {
                                 id: id.to_owned(),
                                 settings: preset.settings.clone(),
@@ -322,7 +340,13 @@ pub(super) fn show(
                         );
                     });
                 ui.add_space(8.0);
-                if widgets::secondary_button(ui, palette, "Reset to defaults").clicked() {
+                let reset = widgets::secondary_button(ui, palette, "Reset to defaults");
+                let reset = if safe_mode {
+                    reset.on_hover_text("Locked while safe mode is active.")
+                } else {
+                    reset
+                };
+                if reset.clicked() && !safe_mode {
                     action = Some(Action::ResetFeatureSettings { id: id.to_owned() });
                 }
             }

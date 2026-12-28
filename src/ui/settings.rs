@@ -25,10 +25,203 @@ pub(super) fn show(
     );
     appearance_card(ui, palette, state);
     ui.add_space(14.0);
+    general_card(ui, palette, state, &mut action);
+    ui.add_space(14.0);
+    updates_card(ui, palette, view, &mut action);
+    ui.add_space(14.0);
     configuration_card(ui, palette, state, view, &mut action);
     ui.add_space(14.0);
-    transfer_card(ui, palette, state, &mut action);
+    transfer_card(ui, palette, state, view, &mut action);
     action
+}
+
+fn general_card(ui: &mut Ui, palette: Palette, state: &mut UiState, action: &mut Option<Action>) {
+    widgets::section_label(ui, palette, "General");
+    ui.add_space(4.0);
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Windows integration")
+                .size(14.0)
+                .strong()
+                .color(palette.text),
+        );
+        ui.add_space(6.0);
+
+        let startup_enabled = state.config.general.start_with_windows;
+        ui.horizontal(|ui| {
+            if widgets::toggle_switch(ui, palette, startup_enabled, true).clicked() {
+                *action = Some(Action::SetStartWithWindows {
+                    enabled: !startup_enabled,
+                });
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Start with Windows")
+                        .size(13.0)
+                        .strong()
+                        .color(palette.text),
+                );
+                ui.label(
+                    RichText::new(
+                        "Launch Omnimizo automatically when you sign in to Windows.",
+                    )
+                    .size(11.0)
+                    .color(palette.secondary),
+                );
+            });
+        });
+
+        ui.add_space(8.0);
+        let close_to_tray = state.config.general.close_to_tray;
+        ui.horizontal(|ui| {
+            if widgets::toggle_switch(ui, palette, close_to_tray, true).clicked() {
+                state.config.general.close_to_tray = !close_to_tray;
+                state.mark_dirty();
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Close to notification area")
+                        .size(13.0)
+                        .strong()
+                        .color(palette.text),
+                );
+                ui.label(
+                    RichText::new(
+                        "Keep Omnimizo running in the tray when the window is closed.",
+                    )
+                    .size(11.0)
+                    .color(palette.secondary),
+                );
+            });
+        });
+
+        ui.add_space(8.0);
+        let check_updates = state.config.general.check_updates_on_startup;
+        ui.horizontal(|ui| {
+            if widgets::toggle_switch(ui, palette, check_updates, true).clicked() {
+                state.config.general.check_updates_on_startup = !check_updates;
+                state.mark_dirty();
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Check for updates at startup")
+                        .size(13.0)
+                        .strong()
+                        .color(palette.text),
+                );
+                ui.label(
+                    RichText::new(
+                        "Opt in to a background check of the public GitHub release feed. Nothing is downloaded or installed automatically.",
+                    )
+                    .size(11.0)
+                    .color(palette.secondary),
+                );
+            });
+        });
+    });
+}
+
+fn updates_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>, action: &mut Option<Action>) {
+    widgets::section_label(ui, palette, "Updates");
+    ui.add_space(4.0);
+    widgets::card(palette, 18).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(format!(
+                "Current version: {}",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .size(14.0)
+            .strong()
+            .color(palette.text),
+        );
+        ui.add_space(4.0);
+        match view.update_state {
+            crate::platform::UpdateState::Idle => {
+                ui.label(
+                    RichText::new(
+                        "No update check has run in this session. Omnimizo never downloads or installs updates on its own.",
+                    )
+                    .size(12.0)
+                    .color(palette.secondary),
+                );
+            }
+            crate::platform::UpdateState::Checking => {
+                ui.label(
+                    RichText::new("Checking GitHub for the latest release...")
+                        .size(12.0)
+                        .color(palette.secondary),
+                );
+            }
+            crate::platform::UpdateState::UpToDate { latest, release_url, .. } => {
+                ui.label(
+                    RichText::new(format!(
+                        "Omnimizo is up to date (latest published release: {latest})."
+                    ))
+                    .size(12.0)
+                    .color(palette.success),
+                );
+                ui.add_space(4.0);
+                if widgets::secondary_button(ui, palette, "Open release page").clicked() {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(release_url.as_str()));
+                }
+            }
+            crate::platform::UpdateState::Available {
+                latest,
+                release_url,
+                notes,
+                ..
+            } => {
+                ui.label(
+                    RichText::new(format!(
+                        "Omnimizo {latest} is available. Download it manually from GitHub; nothing is installed automatically."
+                    ))
+                    .size(12.0)
+                    .color(palette.accent),
+                );
+                ui.add_space(4.0);
+                if widgets::secondary_button(ui, palette, "Open release page").clicked() {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(release_url.as_str()));
+                }
+                if !notes.trim().is_empty() {
+                    ui.add_space(6.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(notes.trim())
+                                .size(11.0)
+                                .color(palette.secondary),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+            crate::platform::UpdateState::Failed { message } => {
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("Update check failed: {message}"))
+                            .size(12.0)
+                            .color(palette.danger),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let checking = view.update_state.is_checking();
+            if widgets::primary_button(ui, palette, "Check for updates").clicked() && !checking {
+                *action = Some(Action::CheckForUpdates);
+            }
+            ui.label(
+                RichText::new("Read-only check against the public GitHub releases API.")
+                    .size(11.0)
+                    .color(palette.secondary),
+            );
+        });
+    });
 }
 
 fn appearance_card(ui: &mut Ui, palette: Palette, state: &mut UiState) {
@@ -175,6 +368,12 @@ fn configuration_card(
         path_row(
             ui,
             palette,
+            "Recovery journal",
+            &view.paths.recovery_journal_file().display().to_string(),
+        );
+        path_row(
+            ui,
+            palette,
             "Diagnostic logs",
             &view.paths.log_dir().display().to_string(),
         );
@@ -200,7 +399,13 @@ fn configuration_card(
     });
 }
 
-fn transfer_card(ui: &mut Ui, palette: Palette, state: &mut UiState, action: &mut Option<Action>) {
+fn transfer_card(
+    ui: &mut Ui,
+    palette: Palette,
+    state: &mut UiState,
+    view: &UiView<'_>,
+    action: &mut Option<Action>,
+) {
     widgets::section_label(ui, palette, "Export and import");
     ui.add_space(4.0);
     widgets::card(palette, 18).show(ui, |ui| {
@@ -288,7 +493,13 @@ fn transfer_card(ui: &mut Ui, palette: Palette, state: &mut UiState, action: &mu
                     }
                 }
             }
-            if widgets::secondary_button(ui, palette, "Import from file").clicked() {
+            let import_file = widgets::secondary_button(ui, palette, "Import from file");
+            let import_file = if view.safe_mode.is_some() {
+                import_file.on_hover_text("Locked while safe mode is active.")
+            } else {
+                import_file
+            };
+            if import_file.clicked() && view.safe_mode.is_none() {
                 let path = state.import_path.trim().to_owned();
                 if path.is_empty() {
                     state.set_notice(NoticeKind::Error, "Enter a file path before importing.");
@@ -332,8 +543,27 @@ fn transfer_card(ui: &mut Ui, palette: Palette, state: &mut UiState, action: &mu
                 .frame(text_input_frame(palette)),
         );
         ui.add_space(6.0);
+        if view.safe_mode.is_some() {
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Import is locked while safe mode is active. Leave safe mode before applying imported configuration.",
+                    )
+                    .size(12.0)
+                    .color(palette.warning),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+        }
         ui.horizontal_wrapped(|ui| {
-            if widgets::primary_button(ui, palette, "Apply pasted JSON").clicked() {
+            let apply_json = widgets::primary_button(ui, palette, "Apply pasted JSON");
+            let apply_json = if view.safe_mode.is_some() {
+                apply_json.on_hover_text("Locked while safe mode is active.")
+            } else {
+                apply_json
+            };
+            if apply_json.clicked() && view.safe_mode.is_none() {
                 let text = state.import_text.trim();
                 if text.is_empty() {
                     state.set_notice(
@@ -388,15 +618,20 @@ fn path_row(ui: &mut Ui, palette: Palette, label: &str, value: &str) {
 pub(super) fn show_diagnostics(
     ui: &mut Ui,
     palette: Palette,
-    state: &UiState,
+    state: &mut UiState,
     view: &UiView<'_>,
 ) -> Option<Action> {
+    let mut action = None;
     widgets::page_heading(
         ui,
         palette,
         "System and diagnostics",
         "Compatibility, configuration health, and feature status for this machine.",
     );
+    if let Some(safe_mode) = view.safe_mode {
+        safe_mode_card(ui, palette, safe_mode, &mut action);
+        ui.add_space(12.0);
+    }
     compatibility_card(ui, palette, view);
     ui.add_space(12.0);
     feature_summary_card(ui, palette, view);
@@ -406,7 +641,56 @@ pub(super) fn show_diagnostics(
     configuration_health_card(ui, palette, state, view);
     ui.add_space(12.0);
     active_features_card(ui, palette, view);
-    None
+    action
+}
+
+fn safe_mode_card(
+    ui: &mut Ui,
+    palette: Palette,
+    safe_mode: &crate::runtime::SafeModeInfo,
+    action: &mut Option<Action>,
+) {
+    widgets::card(palette, 18)
+        .fill(widgets::with_alpha(palette.warning, 20))
+        .stroke(Stroke::new(1.0, widgets::with_alpha(palette.warning, 100)))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Safe mode")
+                    .size(14.0)
+                    .strong()
+                    .color(palette.warning),
+            );
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(
+                    RichText::new(safe_mode.message.as_str())
+                        .size(12.0)
+                        .color(palette.text),
+                )
+                .wrap(),
+            );
+            if !safe_mode.recovered_features.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Features disabled during crash recovery")
+                        .size(12.0)
+                        .strong()
+                        .color(palette.text),
+                );
+                for id in &safe_mode.recovered_features {
+                    ui.label(
+                        RichText::new(format!("- {id}"))
+                            .size(12.0)
+                            .color(palette.text),
+                    );
+                }
+            }
+            ui.add_space(8.0);
+            if widgets::primary_button(ui, palette, "Leave safe mode").clicked() {
+                *action = Some(Action::LeaveSafeMode);
+            }
+        });
 }
 
 fn compatibility_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>) {
@@ -651,6 +935,12 @@ fn configuration_health_card(ui: &mut Ui, palette: Palette, state: &UiState, vie
             palette,
             "Last valid backup",
             &view.paths.backup_file().display().to_string(),
+        );
+        path_row(
+            ui,
+            palette,
+            "Recovery journal",
+            &view.paths.recovery_journal_file().display().to_string(),
         );
         path_row(
             ui,

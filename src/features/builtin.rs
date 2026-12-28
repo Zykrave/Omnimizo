@@ -133,11 +133,8 @@ fn run_taskbar_operation(
     host: &mut FeatureHost<'_>,
     operation: impl FnOnce(&mut TaskbarEngine) -> Result<(), TaskbarError>,
 ) -> Result<(), RuntimeFailure> {
-    if !host.modifications_allowed() {
-        return Err(RuntimeFailure::new(format!(
-            "this Windows environment is not supported: {}",
-            host.compatibility().tier.detail()
-        )));
+    if let Some(reason) = host.modification_block_reason() {
+        return Err(RuntimeFailure::new(reason));
     }
     let engine = host
         .taskbar_mut()
@@ -149,11 +146,8 @@ fn run_behavior_operation(
     host: &mut FeatureHost<'_>,
     operation: impl FnOnce(&mut TaskbarBehaviorEngine) -> Result<(), BehaviorError>,
 ) -> Result<(), RuntimeFailure> {
-    if !host.modifications_allowed() {
-        return Err(RuntimeFailure::new(format!(
-            "this Windows environment is not supported: {}",
-            host.compatibility().tier.detail()
-        )));
+    if let Some(reason) = host.modification_block_reason() {
+        return Err(RuntimeFailure::new(reason));
     }
     let engine = host.behavior_mut().ok_or_else(|| {
         RuntimeFailure::new("the taskbar behavior engine is not attached to this host")
@@ -165,11 +159,8 @@ fn run_shell_operation(
     host: &mut FeatureHost<'_>,
     operation: impl FnOnce(&mut ShellSettingsEngine) -> Result<(), ShellSettingsError>,
 ) -> Result<(), RuntimeFailure> {
-    if !host.modifications_allowed() {
-        return Err(RuntimeFailure::new(format!(
-            "this Windows environment is not supported: {}",
-            host.compatibility().tier.detail()
-        )));
+    if let Some(reason) = host.modification_block_reason() {
+        return Err(RuntimeFailure::new(reason));
     }
     let engine = host.shell_settings_mut().ok_or_else(|| {
         RuntimeFailure::new("the shell settings engine is not attached to this host")

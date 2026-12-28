@@ -1,0 +1,205 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows-x64:
+    name: Build, package, and publish release
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Read and verify version
+        id: version
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content -Raw "Cargo.toml"
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
+            throw "Could not read package version from Cargo.toml"
+          }
+          $version = $matches[1]
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $expected = "v$version"
+            if ($env:GITHUB_REF_NAME -ne $expected) {
+              throw "Tag $($env:GITHUB_REF_NAME) does not match Cargo.toml version $expected"
+            }
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Build helper DLL (debug)
+        run: cargo build --locked -p omnimizo-helper
+
+      - name: Locate debug helper DLL
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path target/debug -Filter omnimizo_helper.dll -Recurse |
+            Where-Object { $_.FullName -notmatch '\\deps\\' } |
+            Select-Object -First 1
+          if (-not $dll) { throw "omnimizo_helper.dll was not produced by the debug helper build" }
+          "OMNIMIZO_HELPER_DLL=$($dll.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Build helper DLL (release)
+        run: cargo build --release --locked -p omnimizo-helper
+
+      - name: Locate release helper DLL
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path target/release -Filter omnimizo_helper.dll -Recurse |
+            Where-Object { $_.FullName -notmatch '\\deps\\' } |
+            Select-Object -First 1
+          if (-not $dll) { throw "omnimizo_helper.dll was not produced by the release helper build" }
+          "OMNIMIZO_HELPER_DLL=$($dll.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build release executable
+        run: cargo build --release --locked
+
+      - name: Optional Authenticode signing of executable
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
+            Write-Host "Signing secrets not configured; continuing with unsigned executable."
+            exit 0
+          }
+          $signtool = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $certPath = Join-Path $env:RUNNER_TEMP "omnimizo-signing.pfx"
+          [System.IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          $ts = if ([string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) { "http://timestamp.digicert.com" } else { $env:WINDOWS_TIMESTAMP_URL }
+          try {
+            & $signtool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERT_PASSWORD /tr $ts /td SHA256 "target/release/omnimizo.exe"
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for omnimizo.exe" }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $certPath
+          }
+
+      - name: Install WiX Toolset v5
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $tools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $tools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build portable, MSI, and MSIX packages
+        shell: pwsh
+        run: |
+          ./packaging/build-packages.ps1 `
+            -Version "${{ steps.version.outputs.version }}" `
+            -ExePath "target/release/omnimizo.exe" `
+            -ReadmePath "README.md" `
+            -OutDir "dist"
+
+      - name: Optional Authenticode signing of MSI and MSIX
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
+            Write-Host "Signing secrets not configured; release packages will be unsigned."
+            exit 0
+          }
+          $signtool = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $certPath = Join-Path $env:RUNNER_TEMP "omnimizo-signing.pfx"
+          [System.IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          $ts = if ([string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) { "http://timestamp.digicert.com" } else { $env:WINDOWS_TIMESTAMP_URL }
+          $version = "${{ steps.version.outputs.version }}"
+          try {
+            foreach ($file in @("dist/omnimizo-$version-windows-x64.msi", "dist/omnimizo-$version-windows-x64.msix")) {
+              & $signtool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERT_PASSWORD /tr $ts /td SHA256 $file
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file" }
+            }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $certPath
+          }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $files = @(
+            "dist/omnimizo-$version-windows-x64.zip",
+            "dist/omnimizo-$version-windows-x64.msi",
+            "dist/omnimizo-$version-windows-x64.msix"
+          )
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $file
+            "$hash  $name"
+          }
+          $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+          Get-Content "dist/SHA256SUMS.txt"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: omnimizo-release-${{ steps.version.outputs.version }}-windows-x64
+          path: |
+            dist/omnimizo-*-windows-x64.zip
+            dist/omnimizo-*-windows-x64.msi
+            dist/omnimizo-*-windows-x64.msix
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $tag = "${{ steps.version.outputs.tag }}"
+          gh release create $tag `
+            "dist/omnimizo-$version-windows-x64.zip" `
+            "dist/omnimizo-$version-windows-x64.msi" `
+            "dist/omnimizo-$version-windows-x64.msix" `
+            "dist/SHA256SUMS.txt" `
+            --title "Omnimizo $tag" `
+            --generate-notes

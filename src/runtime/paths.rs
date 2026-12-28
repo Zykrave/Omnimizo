@@ -12,6 +12,7 @@ pub struct AppPaths {
     local_dir: PathBuf,
     config_file: PathBuf,
     backup_file: PathBuf,
+    recovery_journal_file: PathBuf,
     log_dir: PathBuf,
 }
 
@@ -25,6 +26,7 @@ impl AppPaths {
         let local_dir = local_base.join("Omnimizo");
         let config_file = roaming_dir.join("config.json");
         let backup_file = roaming_dir.join("config.backup.json");
+        let recovery_journal_file = local_dir.join("recovery-journal.json");
         let log_dir = local_dir.join("logs");
 
         Self {
@@ -32,6 +34,7 @@ impl AppPaths {
             local_dir,
             config_file,
             backup_file,
+            recovery_journal_file,
             log_dir,
         }
     }
@@ -79,6 +82,11 @@ impl AppPaths {
         &self.backup_file
     }
 
+    /// Recovery journal tracking pending shell modifications for crash recovery.
+    pub fn recovery_journal_file(&self) -> &Path {
+        &self.recovery_journal_file
+    }
+
     /// Directory holding rolling diagnostic logs.
     pub fn log_dir(&self) -> &Path {
         &self.log_dir
@@ -111,6 +119,12 @@ mod tests {
             base.join("Roaming")
                 .join("Omnimizo")
                 .join("config.backup.json")
+        );
+        assert_eq!(
+            paths.recovery_journal_file(),
+            base.join("Local")
+                .join("Omnimizo")
+                .join("recovery-journal.json")
         );
         assert_eq!(
             paths.log_dir(),

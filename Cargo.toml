@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "omnimizo"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.101"
 description = "Native Windows 11 taskbar and shell customization"
@@ -36,6 +36,7 @@ tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 windows = { version = "=0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",

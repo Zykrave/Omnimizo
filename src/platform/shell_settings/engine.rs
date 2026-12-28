@@ -7,6 +7,7 @@
 //! [`ShellSettingsBackend`], which keeps the state machine testable without touching the real
 //! registry.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::settings::{AppTheme, ExplorerDensity};
@@ -46,10 +47,29 @@ pub trait ShellSettingsBackend {
 #[error("{0}")]
 pub struct ShellSettingsError(pub String);
 
-#[derive(Debug, Clone, Copy)]
-struct AppliedValue {
+/// Original and applied registry data for a pending shell setting change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedValue {
     original: Option<u32>,
     applied: u32,
+}
+
+/// Serializable capture of pending shell settings changes for crash recovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ShellSettingsSnapshot {
+    /// Pending Start menu transparency change.
+    pub transparency: Option<AppliedValue>,
+    /// Pending application theme change.
+    pub app_theme: Option<AppliedValue>,
+    /// Pending File Explorer density change.
+    pub density: Option<AppliedValue>,
+}
+
+impl ShellSettingsSnapshot {
+    /// Whether there are no recorded changes to restore.
+    pub fn is_empty(&self) -> bool {
+        self.transparency.is_none() && self.app_theme.is_none() && self.density.is_none()
+    }
 }
 
 /// Shared state for the Start menu and File Explorer features backed by per-user settings.
@@ -121,6 +141,63 @@ impl ShellSettingsEngine {
             &mut self.density,
             target,
         )
+    }
+
+    /// Capture pending shell settings changes, including captured originals, for recovery.
+    pub fn recovery_snapshot(&self) -> ShellSettingsSnapshot {
+        ShellSettingsSnapshot {
+            transparency: self.transparency,
+            app_theme: self.app_theme,
+            density: self.density,
+        }
+    }
+
+    /// Force recorded originals back into Windows from a fresh engine during crash recovery.
+    pub fn restore_from_snapshot(
+        &mut self,
+        snapshot: &ShellSettingsSnapshot,
+    ) -> Result<(), ShellSettingsError> {
+        if self.transparency.is_none() {
+            self.transparency = snapshot.transparency;
+        }
+        if self.app_theme.is_none() {
+            self.app_theme = snapshot.app_theme;
+        }
+        if self.density.is_none() {
+            self.density = snapshot.density;
+        }
+
+        let mut errors = Vec::new();
+        if let Some(applied) = self.transparency {
+            match self
+                .backend
+                .write(ShellSetting::StartTransparency, applied.original)
+            {
+                Ok(()) => self.transparency = None,
+                Err(error) => errors.push(format!("Start transparency: {error}")),
+            }
+        }
+        if let Some(applied) = self.app_theme {
+            match self.backend.write(ShellSetting::AppTheme, applied.original) {
+                Ok(()) => self.app_theme = None,
+                Err(error) => errors.push(format!("context menu theme: {error}")),
+            }
+        }
+        if let Some(applied) = self.density {
+            match self
+                .backend
+                .write(ShellSetting::ExplorerDensity, applied.original)
+            {
+                Ok(()) => self.density = None,
+                Err(error) => errors.push(format!("Explorer spacing: {error}")),
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ShellSettingsError(errors.join("; ")))
+        }
     }
 
     /// Restore every applied setting. Tries all of them and reports any failures.
@@ -385,5 +462,63 @@ mod tests {
 
         engine.restore().expect("second restore completes");
         assert!(!engine.is_active());
+    }
+
+    #[test]
+    fn snapshot_restores_originals_from_a_fresh_engine() {
+        let state = Rc::new(RefCell::new(FakeState {
+            transparency: Some(1),
+            app_theme: Some(1),
+            density: None,
+            ..FakeState::default()
+        }));
+        let mut engine = ShellSettingsEngine::with_backend(Box::new(FakeBackend {
+            state: Rc::clone(&state),
+        }));
+        engine.set_transparency(Some(false)).expect("opaque");
+        engine.set_app_theme(Some(AppTheme::Dark)).expect("dark");
+        engine
+            .set_density(Some(ExplorerDensity::Compact))
+            .expect("compact");
+
+        let snapshot = engine.recovery_snapshot();
+        let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+        let restored: ShellSettingsSnapshot = serde_json::from_str(&json).expect("parse snapshot");
+        assert_eq!(restored, snapshot);
+
+        let mut recovered = ShellSettingsEngine::with_backend(Box::new(FakeBackend {
+            state: Rc::clone(&state),
+        }));
+        recovered
+            .restore_from_snapshot(&restored)
+            .expect("recover originals");
+        assert!(!recovered.is_active());
+        {
+            let state = state.borrow();
+            assert_eq!(state.transparency, Some(1));
+            assert_eq!(state.app_theme, Some(1));
+            assert_eq!(state.density, None);
+        }
+    }
+
+    #[test]
+    fn snapshot_restore_keeps_tracking_on_failure() {
+        let (mut engine, state) = fake_engine();
+        engine.set_transparency(Some(false)).expect("opaque");
+        let snapshot = engine.recovery_snapshot();
+
+        let mut recovered = ShellSettingsEngine::with_backend(Box::new(FakeBackend {
+            state: Rc::clone(&state),
+        }));
+        state.borrow_mut().fail_writes = 1;
+        let error = recovered
+            .restore_from_snapshot(&snapshot)
+            .expect_err("simulated failure");
+        assert!(error.to_string().contains("Start transparency"));
+        assert!(recovered.is_active());
+
+        recovered.restore().expect("retry succeeds");
+        assert!(!recovered.is_active());
+        assert_eq!(state.borrow().transparency, Some(1));
     }
 }

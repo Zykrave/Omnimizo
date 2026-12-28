@@ -191,6 +191,15 @@ impl FeatureRegistry {
         Ok(())
     }
 
+    /// Stable IDs of features whose persisted desired state is enabled.
+    pub fn active_feature_ids(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.state.desired_enabled())
+            .map(|entry| entry.metadata.id.as_str().to_owned())
+            .collect()
+    }
+
     /// Attempt to turn a feature on or off.
     ///
     /// Failed enables attempt backend cleanup and never enter the Enabled state. Failed
@@ -203,6 +212,12 @@ impl FeatureRegistry {
         host: &mut FeatureHost<'_>,
     ) -> Result<(), FeatureError> {
         let index = self.index_of(id)?;
+        if host.is_safe_mode() {
+            return Err(FeatureError::Operation {
+                id: id.to_owned(),
+                message: "feature changes are disabled while safe mode is active".into(),
+            });
+        }
         let entry = &mut self.entries[index];
 
         if enabled {
@@ -295,6 +310,12 @@ impl FeatureRegistry {
         host: &mut FeatureHost<'_>,
     ) -> Result<(), FeatureError> {
         let index = self.index_of(id)?;
+        if host.is_safe_mode() {
+            return Err(FeatureError::Operation {
+                id: id.to_owned(),
+                message: "feature settings are read-only while safe mode is active".into(),
+            });
+        }
 
         let normalized = {
             let entry = &self.entries[index];
@@ -944,6 +965,30 @@ mod tests {
         assert!(FeatureId::new("taskbar appearance").is_err());
         assert!(FeatureId::new(".taskbar").is_err());
         assert!(FeatureId::new("taskbar.").is_err());
+    }
+
+    #[test]
+    fn safe_mode_host_blocks_feature_mutations_but_not_restore() {
+        let (mut registry, log) = registry_with("test.feature", Failures::default());
+        with_host(|host| registry.set_enabled("test.feature", true, host)).expect("enable");
+
+        let (paths, compatibility) = host_parts();
+        let mut host = FeatureHost::new(&compatibility, &paths).with_safe_mode(true);
+        let toggled = registry.set_enabled("test.feature", false, &mut host);
+        assert!(matches!(toggled, Err(FeatureError::Operation { .. })));
+        let updated = registry.update_settings("test.feature", json!({ "level": 2 }), &mut host);
+        assert!(matches!(updated, Err(FeatureError::Operation { .. })));
+        assert!(!host.modifications_allowed());
+        assert!(host.modification_block_reason().is_some());
+
+        let errors = registry.restore_all(&mut host);
+        assert!(errors.is_empty());
+        assert_eq!(
+            registry.get("test.feature").expect("entry").state(),
+            &FeatureState::Disabled
+        );
+        assert!(registry.active_feature_ids().is_empty());
+        assert_eq!(log.lock().expect("log").restore_calls, 1);
     }
 
     #[test]

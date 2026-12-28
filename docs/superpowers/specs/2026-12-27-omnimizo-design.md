@@ -1,7 +1,7 @@
 # Omnimizo Design
 
-Date: 2026-12-27
-Status: approved in conversation; Phase 1 is the current implementation target
+Date: 2026-12-27 (updated 2026-12-28 for v1.0.0 / Phases 7–8)
+Status: Phases 1–8 implemented; native backends remain Experimental until verified on Windows 11
 
 ## Intent
 
@@ -58,16 +58,18 @@ substituted for the native taskbar.
 - Future `crates/omnimizo-helper` cdylib workspace member for the in-process helper (Phase 4+),
   embedded as a binary resource in the app. One distributed executable.
 - Modules:
-  - `app` — application state and orchestration; no Win32 calls.
-  - `config` — versioned JSON schema, typed settings codecs, validation, atomic store,
+  - `app` — application state, CLI `--safe-mode`, orchestration, tray/update polling; no Win32 calls.
+  - `config` — versioned JSON schema (v4), typed settings codecs, validation, atomic store,
     backup/recovery, migrations.
   - `features` — registry, availability, lifecycle trait, catalog, settings codecs.
-  - `platform` — Windows build/architecture detection and (later) native adapters. Unsafe
-    FFI is isolated here with documented safety invariants.
-  - `runtime` — paths, logging, single-instance guard, lifecycle events.
-  - `ui` — Phase 2 full interface. Phase 1 only a minimal status window.
-  - `theme` — Phase 2 design tokens.
-  - Future modules: `tray`, `profiles`, `recovery`, `updates`.
+  - `platform` — Windows build/architecture detection, native adapters, tray icon (`tray`),
+    per-user startup registration (`startup`), and read-only WinHTTP update checker (`updater`).
+    Unsafe FFI is isolated here with documented safety invariants.
+  - `runtime` — paths, logging, single-instance guard, crash-recovery journal (`recovery`).
+  - `profiles` — saved feature-set snapshots with restore-first apply semantics.
+  - `ui` — full interface: sidebar, dashboard, favorites, profiles, feature detail, settings,
+    updates, safe-mode controls, and system diagnostics.
+  - `theme` — design tokens for dark, light, and follow-system themes.
 - No unnecessary global mutable state. Platform capabilities are passed explicitly.
 
 ## Feature model
@@ -86,19 +88,17 @@ feature marked Enabled. Unsupported features never touch Windows.
 ## Configuration
 
 Location: `%APPDATA%\Omnimizo\config.json`; backup `config.backup.json`. Logs live under
-`%LOCALAPPDATA%\Omnimizo\logs`.
+`%LOCALAPPDATA%\Omnimizo\logs`, and the crash-recovery journal lives at
+`%LOCALAPPDATA%\Omnimizo\recovery-journal.json`.
 
-```json
-{
-  "schema_version": 1,
-  "features": {
-    "taskbar.appearance": {
-      "enabled": true,
-      "settings": { }
-    }
-  }
-}
-```
+Current schema version is **4** (`schema_version: 4`), adding:
+
+- `ui` (v2): `theme`, `accent`, `favorites`.
+- `profiles` and `active_profile` (v3): named feature-set snapshots.
+- `general` (v4): `start_with_windows`, `close_to_tray`, `check_updates_on_startup` (all
+  default to `false`).
+
+Migrations `0 → 1 → 2 → 3 → 4` run automatically on load and import.
 
 - Unknown feature IDs are preserved when saving so downgrading does not silently delete
   data.
@@ -118,8 +118,29 @@ probe. Non-Windows builds compile for tests where possible but shell features ar
 Unsupported.
 
 Single instance uses a per-session named mutex via Win32. Normal startup applies eligible
-enabled features unless Safe mode is active or crash recovery has disabled them. Phase 7
-adds the recovery journal, tray, startup registration, and update checks.
+enabled features unless Safe mode is active or crash recovery has disabled them.
+
+Phase 7 implements:
+
+- **Recovery journal (`%LOCALAPPDATA%\Omnimizo\recovery-journal.json`)** capturing session
+  metadata, active feature IDs, and engine restoration snapshots (taskbar appearance,
+  taskbar behavior, and shell settings). Written before and after mutating actions; marked
+  clean on exit only when every restore and engine safety net succeeds.
+- **Crash recovery & `--safe-mode`:** an unclean journal triggers snapshot force-restore,
+  disables previously active/enabled features in config, persists the config, and enters
+  crash-recovery safe mode. `--safe-mode` skips applying config features. Safe mode locks
+  feature mutations, presets, resets, profile Apply, and import-apply in both UI and
+  registry/host until the user selects **Leave safe mode**.
+- **System tray (`Shell_NotifyIconW`)** with a hidden message-only window, Open/Exit menu,
+  and optional close-to-tray behavior (`ViewportCommand::CancelClose` + `Visible(false)`).
+- **Per-user startup registration** (`HKCU\...\Run\Omnimizo`) synced from
+  `general.start_with_windows`, reverting with a warning on failure.
+- **Read-only update checks** via WinHTTP against GitHub's latest-release API (opt-in on
+  startup, manual button in Settings, never downloads or installs automatically).
+
+Phase 8 (v1.0.0) adds portable `.zip`, per-user WiX v5 `.msi`, and `runFullTrust` `.msix`
+packaging in CI (unsigned by default), a tag-triggered release workflow with optional
+Authenticode signing via repository secrets and `SHA256SUMS.txt`, and `docs/SIGNING.md`.
 
 ## Visual direction (Phase 2)
 
@@ -140,8 +161,8 @@ documented in the UI.
 - Phase 4 (v0.3): native taskbar behavior plus the own helper infrastructure.
 - Phase 5 (v0.4): Start menu and Explorer features with feasibility gates.
 - Phase 6 (v0.5): shell/notification features and profile engine.
-- Phase 7 (v0.6): tray, startup, safe mode, recovery journal, update checks.
-- Phase 8 (v0.9–v1.0): MSI/MSIX packaging, signing docs, release workflow.
+- Phase 7 (v0.6): tray, startup, safe mode, recovery journal, update checks. ✓
+- Phase 8 (v1.0.0): MSI/MSIX packaging, signing docs, release workflow. ✓
 
 Each phase is compiled, tested, and pushed before the next begins. Shell features that
 cannot be built natively, reversibly, and without unacceptable risk stay Unsupported with a

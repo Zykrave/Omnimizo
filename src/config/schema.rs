@@ -9,7 +9,7 @@ use crate::error::ConfigError;
 use crate::features::FeatureId;
 
 /// Schema version written by this build.
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// Maximum profile name length in characters.
 pub const MAX_PROFILE_NAME_LEN: usize = 40;
@@ -78,6 +78,18 @@ pub struct UiConfig {
     pub favorites: BTreeSet<String>,
 }
 
+/// Application-level preferences that are not shell feature settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Register Omnimizo to start with the current user's Windows session.
+    pub start_with_windows: bool,
+    /// Hide the window to the notification area instead of exiting when it is closed.
+    pub close_to_tray: bool,
+    /// Check the releases page for a newer version shortly after startup.
+    pub check_updates_on_startup: bool,
+}
+
 /// A named snapshot of feature states and settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -94,6 +106,9 @@ pub struct AppConfig {
     /// Interface preferences.
     #[serde(default)]
     pub ui: UiConfig,
+    /// General application preferences.
+    #[serde(default)]
+    pub general: GeneralConfig,
     /// Per-feature persisted state, keyed by stable feature ID.
     #[serde(default)]
     pub features: BTreeMap<String, StoredFeatureConfig>,
@@ -110,6 +125,7 @@ impl Default for AppConfig {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             ui: UiConfig::default(),
+            general: GeneralConfig::default(),
             features: BTreeMap::new(),
             profiles: BTreeMap::new(),
             active_profile: None,
@@ -290,6 +306,17 @@ fn migrate_step(mut value: Value, from: u32) -> Result<Value, ConfigError> {
             }
             Ok(value)
         }
+        // Version 3 had no general application preferences. Add defaults and stamp version 4.
+        3 => {
+            let object = object_mut(&mut value)?;
+            object.insert("schema_version".into(), Value::from(4));
+            if !object.contains_key("general") {
+                let general = serde_json::to_value(GeneralConfig::default())
+                    .map_err(|error| ConfigError::Serialize(error.to_string()))?;
+                object.insert("general".into(), general);
+            }
+            Ok(value)
+        }
         other => Err(ConfigError::Validation(format!(
             "no migration path from schema version {other}"
         ))),
@@ -372,8 +399,35 @@ mod tests {
         let restored = from_value(parsed).expect("restore config");
 
         assert_eq!(restored, config);
-        assert!(text.contains("\"schema_version\": 3"));
+        assert!(text.contains("\"schema_version\": 4"));
         assert!(text.contains("\"theme\": \"light\""));
+    }
+
+    #[test]
+    fn version_three_config_migrates_with_general_defaults() {
+        let legacy = serde_json::json!({
+            "schema_version": 3,
+            "ui": { "theme": "dark", "accent": null, "favorites": [] },
+            "features": {},
+            "profiles": {},
+            "active_profile": null
+        });
+        let config = from_value(legacy).expect("version 3 should migrate");
+        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(config.general, GeneralConfig::default());
+    }
+
+    #[test]
+    fn general_preferences_round_trip() {
+        let mut config = AppConfig::default();
+        config.general.start_with_windows = true;
+        config.general.close_to_tray = true;
+        config.general.check_updates_on_startup = true;
+
+        let text = to_json_string(&config).expect("serialize general config");
+        let restored =
+            from_value(serde_json::from_str(&text).expect("parse json")).expect("restore");
+        assert_eq!(restored, config);
     }
 
     #[test]

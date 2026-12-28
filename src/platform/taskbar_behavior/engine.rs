@@ -6,6 +6,7 @@
 //! live behind [`BehaviorBackend`], which keeps the state machine testable without touching
 //! the real registry or taskbar.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::settings::{TaskbarAlignment, TaskbarSize};
@@ -16,7 +17,8 @@ pub const AUTO_HIDE_FLAG: u32 = 1;
 pub const ALWAYS_ON_TOP_FLAG: u32 = 2;
 
 /// Raw appbar state flags returned by `ABM_GETSTATE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct AutoHideState(u32);
 
 impl AutoHideState {
@@ -86,16 +88,36 @@ pub trait BehaviorBackend {
 #[error("{0}")]
 pub struct BehaviorError(pub String);
 
-#[derive(Debug, Clone, Copy)]
-struct AppliedAutoHide {
+/// Original and applied appbar state for a pending auto-hide change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedAutoHide {
     original: AutoHideState,
     applied: AutoHideState,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct AppliedRegistry {
+/// Original and applied registry data for a pending alignment or size change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedRegistry {
     original: Option<u32>,
     applied: u32,
+}
+
+/// Serializable capture of pending taskbar behavior changes for crash recovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BehaviorSnapshot {
+    /// Pending auto-hide change.
+    pub auto_hide: Option<AppliedAutoHide>,
+    /// Pending taskbar alignment change.
+    pub alignment: Option<AppliedRegistry>,
+    /// Pending taskbar size change.
+    pub size: Option<AppliedRegistry>,
+}
+
+impl BehaviorSnapshot {
+    /// Whether there are no recorded changes to restore.
+    pub fn is_empty(&self) -> bool {
+        self.auto_hide.is_none() && self.alignment.is_none() && self.size.is_none()
+    }
 }
 
 /// Shared state for the native taskbar behavior features.
@@ -208,6 +230,63 @@ impl TaskbarBehaviorEngine {
             &mut self.size,
             target,
         )
+    }
+
+    /// Capture pending behavior changes, including their captured originals, for recovery.
+    pub fn recovery_snapshot(&self) -> BehaviorSnapshot {
+        BehaviorSnapshot {
+            auto_hide: self.auto_hide,
+            alignment: self.alignment,
+            size: self.size,
+        }
+    }
+
+    /// Force recorded originals back into Windows from a fresh engine during crash recovery.
+    pub fn restore_from_snapshot(
+        &mut self,
+        snapshot: &BehaviorSnapshot,
+    ) -> Result<(), BehaviorError> {
+        if self.auto_hide.is_none() {
+            self.auto_hide = snapshot.auto_hide;
+        }
+        if self.alignment.is_none() {
+            self.alignment = snapshot.alignment;
+        }
+        if self.size.is_none() {
+            self.size = snapshot.size;
+        }
+
+        let mut errors = Vec::new();
+        if let Some(applied) = self.auto_hide {
+            match self.backend.write_auto_hide(applied.original) {
+                Ok(()) => self.auto_hide = None,
+                Err(error) => errors.push(format!("auto-hide: {error}")),
+            }
+        }
+        if let Some(applied) = self.alignment {
+            match self
+                .backend
+                .write_registry(RegistryValue::Alignment, applied.original)
+            {
+                Ok(()) => self.alignment = None,
+                Err(error) => errors.push(format!("alignment: {error}")),
+            }
+        }
+        if let Some(applied) = self.size {
+            match self
+                .backend
+                .write_registry(RegistryValue::Size, applied.original)
+            {
+                Ok(()) => self.size = None,
+                Err(error) => errors.push(format!("size: {error}")),
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(BehaviorError(errors.join("; ")))
+        }
     }
 
     /// Restore every applied behavior change. Tries all of them and reports any failures.
@@ -500,5 +579,63 @@ mod tests {
 
         engine.restore().expect("second restore completes");
         assert!(!engine.is_active());
+    }
+
+    #[test]
+    fn snapshot_restores_originals_from_a_fresh_engine() {
+        let state = Rc::new(RefCell::new(FakeState {
+            auto_hide: AutoHideState::ALWAYS_ON_TOP,
+            alignment: Some(1),
+            size: None,
+            ..FakeState::default()
+        }));
+        let mut engine = TaskbarBehaviorEngine::with_backend(Box::new(FakeBackend {
+            state: Rc::clone(&state),
+        }));
+        engine.set_auto_hide(Some(true)).expect("auto-hide on");
+        engine
+            .set_alignment(Some(TaskbarAlignment::Left))
+            .expect("align left");
+        engine
+            .set_size(Some(TaskbarSize::Large))
+            .expect("size large");
+
+        let snapshot = engine.recovery_snapshot();
+        let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+        let restored: BehaviorSnapshot = serde_json::from_str(&json).expect("parse snapshot");
+        assert_eq!(restored, snapshot);
+
+        let mut recovered = TaskbarBehaviorEngine::with_backend(Box::new(FakeBackend {
+            state: Rc::clone(&state),
+        }));
+        recovered
+            .restore_from_snapshot(&restored)
+            .expect("recover originals");
+        assert!(!recovered.is_active());
+        {
+            let state = state.borrow();
+            assert_eq!(state.auto_hide, AutoHideState::ALWAYS_ON_TOP);
+            assert_eq!(state.alignment, Some(1));
+            assert_eq!(state.size, None);
+        }
+    }
+
+    #[test]
+    fn snapshot_restore_keeps_tracking_on_failure() {
+        let (mut engine, state) = fake_engine();
+        engine.set_auto_hide(Some(true)).expect("auto-hide on");
+        let snapshot = engine.recovery_snapshot();
+        state.borrow_mut().fail_auto_hide_writes = 1;
+
+        let mut recovered = TaskbarBehaviorEngine::with_backend(Box::new(FakeBackend {
+            state: Rc::clone(&state),
+        }));
+        let error = recovered
+            .restore_from_snapshot(&snapshot)
+            .expect_err("simulated failure");
+        assert!(error.to_string().contains("auto-hide"));
+        assert!(recovered.is_active());
+        recovered.restore().expect("retry succeeds");
+        assert!(!recovered.is_active());
     }
 }

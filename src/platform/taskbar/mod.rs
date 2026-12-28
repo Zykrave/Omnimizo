@@ -13,7 +13,9 @@ mod win32;
 #[cfg(windows)]
 mod win32;
 
-pub use engine::{POLL_INTERVAL, TaskbarEngine, TaskbarError};
+pub use engine::{
+    AccentSpec, POLL_INTERVAL, TaskbarAppliedRecord, TaskbarEngine, TaskbarError, TaskbarSnapshot,
+};
 pub use style::{
     BackgroundMode, BackgroundStyle, DynamicConditions, DynamicStyle, FloatingStyle,
     MonitorOverrides, RoundedRegion, background_presets, default_background, default_dynamic,

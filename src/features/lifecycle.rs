@@ -389,6 +389,7 @@ impl FeaturePreset {
 pub struct FeatureHost<'a> {
     compatibility: &'a CompatibilityReport,
     paths: &'a AppPaths,
+    safe_mode: bool,
     taskbar: Option<&'a mut TaskbarEngine>,
     behavior: Option<&'a mut TaskbarBehaviorEngine>,
     shell_settings: Option<&'a mut ShellSettingsEngine>,
@@ -401,11 +402,23 @@ impl<'a> FeatureHost<'a> {
         Self {
             compatibility,
             paths,
+            safe_mode: false,
             taskbar: None,
             behavior: None,
             shell_settings: None,
             helper: None,
         }
+    }
+
+    /// Mark this host as running in safe mode, where all feature mutations are blocked.
+    pub fn with_safe_mode(mut self, safe_mode: bool) -> Self {
+        self.safe_mode = safe_mode;
+        self
+    }
+
+    /// Whether this host belongs to a safe-mode session.
+    pub fn is_safe_mode(&self) -> bool {
+        self.safe_mode
     }
 
     /// Attach the shared taskbar appearance engine.
@@ -462,9 +475,23 @@ impl<'a> FeatureHost<'a> {
         self.paths
     }
 
-    /// Whether automatic state-changing operations are allowed by the OS check.
+    /// Why feature modifications are currently blocked, if they are.
+    pub fn modification_block_reason(&self) -> Option<String> {
+        if self.safe_mode {
+            Some("safe mode is active; feature changes are disabled".into())
+        } else if !self.compatibility.is_supported() {
+            Some(format!(
+                "this Windows environment is not supported: {}",
+                self.compatibility.tier.detail()
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Whether state-changing feature operations are allowed right now.
     pub fn modifications_allowed(&self) -> bool {
-        self.compatibility.is_supported()
+        self.modification_block_reason().is_none()
     }
 }
 

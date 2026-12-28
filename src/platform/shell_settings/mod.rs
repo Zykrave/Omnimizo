@@ -14,7 +14,10 @@ mod win32;
 #[cfg(windows)]
 mod win32;
 
-pub use engine::{ShellSetting, ShellSettingsBackend, ShellSettingsEngine, ShellSettingsError};
+pub use engine::{
+    AppliedValue, ShellSetting, ShellSettingsBackend, ShellSettingsEngine, ShellSettingsError,
+    ShellSettingsSnapshot,
+};
 pub use settings::{
     AppTheme, ContextMenuThemeSettings, ExplorerDensity, ExplorerSpacingSettings,
     StartTransparencySettings, context_menu_theme_presets, explorer_spacing_presets,

@@ -417,7 +417,7 @@ pub fn resolve_background(
 }
 
 /// Physical rounded-region geometry for one taskbar window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoundedRegion {
     /// Left edge in window-local pixels.
     pub left: i32,

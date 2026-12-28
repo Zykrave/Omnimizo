@@ -17,7 +17,7 @@ env:
 
 jobs:
   windows-x64:
-    name: Windows x64 checks and build
+    name: Windows x64 checks, build, and packaging
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -73,18 +73,40 @@ jobs:
       - name: Build release executable
         run: cargo build --release --locked
 
-      - name: Stage portable artifact
+      - name: Install WiX Toolset v5
         shell: pwsh
         run: |
-          $stage = "dist/omnimizo-windows-x64"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/omnimizo.exe" $stage
-          Copy-Item "README.md" $stage
-          Get-ChildItem $stage | Select-Object Name, Length
+          dotnet tool install --global wix --version 5.0.2
+          $tools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $tools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Upload artifact
+      - name: Build portable, MSI, and MSIX packages (unsigned)
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content -Raw "Cargo.toml"
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
+            throw "Could not read workspace package version from Cargo.toml"
+          }
+          $version = $matches[1]
+          ./packaging/build-packages.ps1 `
+            -Version $version `
+            -ExePath "target/release/omnimizo.exe" `
+            -ReadmePath "README.md" `
+            -OutDir "dist"
+
+      - name: Upload portable artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: omnimizo-windows-x64
           path: dist/omnimizo-windows-x64/
+          if-no-files-found: error
+
+      - name: Upload installer artifacts (unsigned)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: omnimizo-installers-windows-x64
+          path: |
+            dist/omnimizo-*-windows-x64.zip
+            dist/omnimizo-*-windows-x64.msi
+            dist/omnimizo-*-windows-x64.msix
           if-no-files-found: error

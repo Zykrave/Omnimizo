@@ -10,11 +10,16 @@ pub mod compatibility;
 pub mod dialogs;
 pub mod helper;
 pub mod shell_settings;
+pub mod startup;
 pub mod taskbar;
 pub mod taskbar_behavior;
+pub mod tray;
+pub mod updater;
 
 pub use compatibility::{
     BUILD_24H2, BUILD_25H2, CompatibilityReport, SupportTier, WindowsVersion, classify,
     detect_compatibility,
 };
 pub use dialogs::show_error;
+pub use tray::{TrayEvents, TrayIcon};
+pub use updater::{LatestRelease, UpdateState};
