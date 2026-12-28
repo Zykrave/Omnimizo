@@ -429,7 +429,6 @@ pub(super) fn show(
     action
 }
 
-#[allow(clippy::too_many_arguments)]
 fn taskbar_appearance_controls(
     ui: &mut Ui,
     palette: Palette,
@@ -594,6 +593,7 @@ fn taskbar_floating_controls(
     changed.then(|| style.to_value())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn header_card(
     ui: &mut Ui,
     palette: Palette,
