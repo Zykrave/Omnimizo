@@ -18,8 +18,8 @@ use crate::platform::taskbar::{
     monitor_presets,
 };
 use crate::platform::taskbar_behavior::{
-    AlignmentSettings, AutoHideSettings, BehaviorError, SizeSettings, TaskbarAlignment,
-    TaskbarBehaviorEngine, TaskbarSize, alignment_presets, auto_hide_presets, size_presets,
+    AlignmentSettings, AutoHideSettings, BehaviorError, SizeSettings, TaskbarBehaviorEngine,
+    alignment_presets, auto_hide_presets, size_presets,
 };
 
 /// Build the registry used by the application with all real backends attached.

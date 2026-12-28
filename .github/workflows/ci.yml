@@ -41,6 +41,16 @@ jobs:
       - name: Build helper DLL (debug)
         run: cargo build --locked -p omnimizo-helper
 
+      - name: Locate debug helper DLL
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path target/debug -Filter omnimizo_helper.dll -Recurse |
+            Where-Object { $_.FullName -notmatch '\\deps\\' } |
+            Select-Object -First 1
+          if (-not $dll) { throw "omnimizo_helper.dll was not produced by the debug helper build" }
+          Get-Item $dll.FullName | Select-Object FullName, Length
+          "OMNIMIZO_HELPER_DLL=$($dll.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -49,6 +59,16 @@ jobs:
 
       - name: Build helper DLL (release)
         run: cargo build --release --locked -p omnimizo-helper
+
+      - name: Locate release helper DLL
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path target/release -Filter omnimizo_helper.dll -Recurse |
+            Where-Object { $_.FullName -notmatch '\\deps\\' } |
+            Select-Object -First 1
+          if (-not $dll) { throw "omnimizo_helper.dll was not produced by the release helper build" }
+          Get-Item $dll.FullName | Select-Object FullName, Length
+          "OMNIMIZO_HELPER_DLL=$($dll.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build release executable
         run: cargo build --release --locked
