@@ -32,7 +32,7 @@ use windows::core::{PCSTR, PCWSTR, s, w};
 
 use super::{ActiveHelper, HelperProbe};
 
-const REMOTE_TIMEOUT_MS: u32 = 5_000;
+const REMOTE_TIMEOUT_MS: u32 = 10_000;
 
 /// Owns a Win32 handle and closes it on drop.
 struct OwnedHandle(HANDLE);
@@ -132,6 +132,25 @@ pub(super) fn inject_and_probe(
             Err(error)
         }
     }
+}
+
+/// Load the helper into the taskbar owner process, verify it, and start the XAML taskbar TAP.
+pub(super) fn call_export_void(
+    pid: u32,
+    module_base: usize,
+    export_rva: u32,
+    label: &str,
+) -> Result<u32, String> {
+    let process = open_process(pid)?;
+    let function = module_base
+        .checked_add(export_rva as usize)
+        .ok_or_else(|| format!("the {label} address overflowed"))?;
+    run_remote(&process, function, std::ptr::null(), label)
+}
+
+/// Read the process id currently owning `Shell_TrayWnd`.
+pub(super) fn current_explorer_pid() -> Result<u32, String> {
+    explorer_pid()
 }
 
 /// Probe an already loaded helper.

@@ -7,12 +7,21 @@
 //! * `OmnimizoHelperAbiVersion` reports the helper ABI version.
 //! * `OmnimizoHelperProbe` fills a [`HelperProbe`] structure with the loaded process id and
 //!   ABI version so the injecting process can verify that the helper is alive and compatible.
+//! * `OmnimizoStartXamlTap` / `OmnimizoStopXamlTap` / `DllGetClassObject` / `DllCanUnloadNow`
+//!   attach to Explorer's XAML visual tree (`InitializeXamlDiagnosticsEx`) to hide the opaque
+//!   Windows 11 `BackgroundFill` and `BackgroundStroke` layers while Omnimizo is active and
+//!   restore their original opacity on disable, shutdown, or host exit.
 //!
 //! Loading and unloading are controlled from the Omnimizo process (`LoadLibraryW` and
 //! `FreeLibrary` run through remote threads), so the helper never installs anything permanent
 //! and performs no work in `DllMain`.
 
 use core::ffi::c_void;
+
+pub mod tap_ipc;
+
+#[cfg(windows)]
+pub mod tap;
 
 /// Helper ABI version understood by this build. Must match the host crate constant.
 pub const ABI_VERSION: u32 = 1;

@@ -14,6 +14,7 @@ use super::style::{
     BackgroundStyle, DynamicConditions, DynamicStyle, FloatingStyle, MonitorOverrides,
     RoundedRegion, resolve_background, rounded_region,
 };
+use super::tap_client::{TapClient, TapStatus};
 use super::win32 as backend;
 
 /// Minimum delay between background polling passes while a feature is active or a
@@ -112,6 +113,7 @@ pub struct TaskbarEngine {
     applied: BTreeMap<WindowKey, AppliedState>,
     next_poll: Option<Instant>,
     last_error: Option<String>,
+    tap: TapClient,
 }
 
 impl Default for TaskbarEngine {
@@ -131,6 +133,7 @@ impl TaskbarEngine {
             applied: BTreeMap::new(),
             next_poll: None,
             last_error: None,
+            tap: TapClient::new(),
         }
     }
 
@@ -140,6 +143,31 @@ impl TaskbarEngine {
             || self.floating.is_some()
             || self.overrides.is_some()
             || self.dynamic.is_some()
+    }
+
+    /// Whether the in-process XAML taskbar TAP should hide Explorer's taskbar background.
+    pub fn wants_xaml_tap(&self) -> bool {
+        self.background.is_some() || self.overrides.is_some() || self.dynamic.is_some()
+    }
+
+    /// Create the shared memory channel used to communicate with the XAML TAP in Explorer.
+    pub fn ensure_tap_channel(&mut self) -> Result<(), String> {
+        self.tap.ensure_channel()
+    }
+
+    /// Record a host-side XAML TAP attach/start error for UI and diagnostics.
+    pub fn set_tap_error(&mut self, error: Option<String>) {
+        self.tap.set_error(error);
+    }
+
+    /// Read live status from the in-process XAML taskbar TAP.
+    pub fn tap_status(&self) -> TapStatus {
+        self.tap.status()
+    }
+
+    /// Ask the XAML TAP to restore original opacities and stop its watcher thread.
+    pub fn shutdown_tap(&mut self) {
+        self.tap.request_shutdown();
     }
 
     /// Whether the engine needs periodic polling to recover taskbars or finish a restore.
@@ -187,6 +215,7 @@ impl TaskbarEngine {
         self.floating = None;
         self.overrides = None;
         self.dynamic = None;
+        self.tap.set_state(false, false);
         self.refresh(true)
     }
 
@@ -309,6 +338,8 @@ impl TaskbarEngine {
 
     fn refresh(&mut self, require_targets: bool) -> Result<(), TaskbarError> {
         let active = self.is_active();
+        let wants_tap = self.wants_xaml_tap();
+        self.tap.set_state(wants_tap, wants_tap);
         if !active && self.applied.is_empty() {
             self.last_error = None;
             return Ok(());
@@ -366,7 +397,12 @@ impl TaskbarEngine {
             };
 
             let mut state = previous;
-            if desired_accent != previous.accent {
+            let current_accent = if active {
+                backend::read_accent(target.hwnd).or(previous.accent)
+            } else {
+                previous.accent
+            };
+            if desired_accent != current_accent || desired_accent != previous.accent {
                 match backend::apply_accent(target.hwnd, desired_accent) {
                     Ok(()) => state.accent = desired_accent,
                     Err(error) => {

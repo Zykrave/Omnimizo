@@ -25,3 +25,16 @@ pub(super) fn call_probe(
 pub(super) fn unload(_pid: u32, _module_base: usize) -> Result<(), String> {
     Err(MESSAGE.into())
 }
+
+pub(super) fn call_export_void(
+    _pid: u32,
+    _module_base: usize,
+    _export_rva: u32,
+    _label: &str,
+) -> Result<u32, String> {
+    Err(MESSAGE.into())
+}
+
+pub(super) fn current_explorer_pid() -> Result<u32, String> {
+    Err(MESSAGE.into())
+}

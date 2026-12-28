@@ -20,6 +20,10 @@ pub(super) fn probe_conditions() -> DynamicConditions {
     DynamicConditions::default()
 }
 
+pub(super) fn read_accent(_hwnd: isize) -> Option<AccentSpec> {
+    None
+}
+
 pub(super) fn apply_accent(_hwnd: isize, _accent: Option<AccentSpec>) -> Result<(), String> {
     Err(UNAVAILABLE.to_owned())
 }

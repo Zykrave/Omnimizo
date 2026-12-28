@@ -273,6 +273,8 @@ pub struct OmnimizoApp {
     exit_requested: bool,
     update_state: UpdateState,
     update_receiver: Option<Receiver<Result<platform::LatestRelease, String>>>,
+    tap_retry_after: Option<Instant>,
+    tap_status: platform::taskbar::TapStatus,
 }
 
 impl OmnimizoApp {
@@ -317,7 +319,10 @@ impl OmnimizoApp {
             exit_requested: false,
             update_state: UpdateState::Idle,
             update_receiver: None,
+            tap_retry_after: None,
+            tap_status: platform::taskbar::TapStatus::default(),
         };
+        app.sync_xaml_tap();
         if check_updates {
             app.start_update_check();
         }
@@ -440,9 +445,49 @@ impl OmnimizoApp {
         }
     }
 
+    /// Keep Explorer's in-process XAML taskbar hook in sync with active taskbar features.
+    fn sync_xaml_tap(&mut self) {
+        if self.safe_mode.is_some()
+            || !self.compatibility.is_supported()
+            || !self.taskbar.wants_xaml_tap()
+        {
+            self.tap_retry_after = None;
+            self.tap_status = self.taskbar.tap_status();
+            return;
+        }
+        if self
+            .tap_retry_after
+            .is_some_and(|retry| Instant::now() < retry)
+        {
+            self.tap_status = self.taskbar.tap_status();
+            return;
+        }
+        if let Err(error) = self.taskbar.ensure_tap_channel() {
+            tracing::warn!(%error, "could not prepare XAML taskbar shared state");
+            self.taskbar.set_tap_error(Some(error));
+            self.tap_retry_after = Some(Instant::now() + Duration::from_secs(5));
+            self.tap_status = self.taskbar.tap_status();
+            return;
+        }
+        match self.helper.ensure_xaml_tap(&self.paths) {
+            Ok(()) => {
+                self.taskbar.set_tap_error(None);
+                self.tap_retry_after = None;
+            }
+            Err(error) => {
+                let message = error.to_string();
+                tracing::warn!(%message, "could not attach XAML taskbar hook to Explorer");
+                self.taskbar.set_tap_error(Some(message));
+                self.tap_retry_after = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+        self.tap_status = self.taskbar.tap_status();
+    }
+
     /// Poll the taskbar engine for Explorer restarts, monitor changes, and dynamic rules.
     fn tick_taskbar(&mut self, ctx: &egui::Context) {
         self.taskbar.poll();
+        self.sync_xaml_tap();
         if self.taskbar.needs_poll() {
             ctx.request_repaint_after(POLL_INTERVAL);
         }
@@ -504,6 +549,8 @@ impl OmnimizoApp {
                 self.registry.sync_config(&mut self.state.config);
                 self.state.mark_dirty();
                 self.persist_journal();
+                self.tap_retry_after = None;
+                self.sync_xaml_tap();
                 match result {
                     Ok(()) => {
                         let name = self
@@ -537,6 +584,8 @@ impl OmnimizoApp {
                 self.registry.sync_config(&mut self.state.config);
                 self.state.mark_dirty();
                 self.persist_journal();
+                self.tap_retry_after = None;
+                self.sync_xaml_tap();
                 match result {
                     Ok(()) => self
                         .state
@@ -561,6 +610,8 @@ impl OmnimizoApp {
                 self.registry.sync_config(&mut self.state.config);
                 self.state.mark_dirty();
                 self.persist_journal();
+                self.tap_retry_after = None;
+                self.sync_xaml_tap();
                 match result {
                     Ok(()) => self
                         .state
@@ -602,6 +653,8 @@ impl OmnimizoApp {
                 self.registry.sync_config(&mut self.state.config);
                 self.state.mark_dirty();
                 self.persist_journal();
+                self.tap_retry_after = None;
+                self.sync_xaml_tap();
                 match result {
                     Ok(outcome) => {
                         let count = outcome.issues.len();
@@ -736,6 +789,8 @@ impl OmnimizoApp {
         }
         self.state.mark_dirty();
         self.persist_journal();
+        self.tap_retry_after = None;
+        self.sync_xaml_tap();
         self.save_pending();
     }
 
@@ -795,6 +850,8 @@ impl OmnimizoApp {
         self.issues = issues;
         self.load_status = LoadStatus::Loaded;
         self.persist_journal();
+        self.tap_retry_after = None;
+        self.sync_xaml_tap();
 
         if total_issues == 0 {
             self.state.set_notice(
@@ -839,6 +896,7 @@ impl eframe::App for OmnimizoApp {
                 issues: &self.issues,
                 safe_mode: self.safe_mode.as_ref(),
                 update_state: &self.update_state,
+                tap_status: &self.tap_status,
             };
             crate::ui::render(ui, &mut self.state, &view, palette)
         };
@@ -854,6 +912,9 @@ impl eframe::App for OmnimizoApp {
         if self.state.dirty {
             self.save_pending();
         }
+
+        // Ask the XAML taskbar hook to restore original opacities before shutting down.
+        self.taskbar.shutdown_tap();
 
         // Every feature that was enabled or left in an error state must be restored before
         // the process exits. The persisted desired state is intentionally left untouched so

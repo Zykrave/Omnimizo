@@ -209,6 +209,58 @@ pub(super) fn probe_conditions() -> DynamicConditions {
     }
 }
 
+static GET_WINDOW_COMPOSITION_ATTRIBUTE: OnceLock<Option<SetWindowCompositionAttributeFn>> =
+    OnceLock::new();
+
+fn gwa_function() -> Option<SetWindowCompositionAttributeFn> {
+    *GET_WINDOW_COMPOSITION_ATTRIBUTE.get_or_init(|| {
+        // SAFETY: `user32.dll` is loaded in every Windows desktop process and the module name
+        // is a static NUL-terminated string.
+        let module = unsafe { GetModuleHandleW(w!("user32.dll")) }.ok()?;
+        // SAFETY: Resolves the documented-by-convention `GetWindowCompositionAttribute` export.
+        let procedure = unsafe { GetProcAddress(module, s!("GetWindowCompositionAttribute")) }?;
+        // SAFETY: Signature matches `SetWindowCompositionAttributeFn`.
+        let function = unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                SetWindowCompositionAttributeFn,
+            >(procedure)
+        };
+        Some(function)
+    })
+}
+
+pub(super) fn read_accent(hwnd: isize) -> Option<AccentSpec> {
+    let function = gwa_function()?;
+    let window = HWND(hwnd as *mut c_void);
+    // SAFETY: Validate live window handle before querying composition attributes.
+    if window.0.is_null() || !unsafe { IsWindow(Some(window)) }.as_bool() {
+        return None;
+    }
+    let mut policy = AccentPolicy {
+        accent_state: 0,
+        accent_flags: 0,
+        gradient_color: 0,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttributeData {
+        attribute: WCA_ACCENT_POLICY,
+        data: std::ptr::addr_of_mut!(policy).cast::<c_void>(),
+        size_of_data: size_of::<AccentPolicy>(),
+    };
+    // SAFETY: `data` points to a live writable `AccentPolicy` of matching size.
+    let result = unsafe { function(window, &mut data) };
+    if result == 0 {
+        None
+    } else {
+        Some(AccentSpec {
+            state: policy.accent_state,
+            flags: policy.accent_flags,
+            color: policy.gradient_color,
+        })
+    }
+}
+
 pub(super) fn apply_accent(hwnd: isize, accent: Option<AccentSpec>) -> Result<(), String> {
     let function = swa_function().ok_or_else(|| {
         "SetWindowCompositionAttribute is not exported by this version of Windows".to_owned()

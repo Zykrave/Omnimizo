@@ -17,6 +17,7 @@ use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
 
 use crate::config::{AppConfig, LoadStatus, ThemeMode, UiConfig};
 use crate::features::{Category, FeatureIssue, FeatureRegistry};
+use crate::platform::taskbar::TapStatus;
 use crate::platform::{CompatibilityReport, UpdateState};
 use crate::runtime::{AppPaths, SafeModeInfo};
 use crate::theme::Palette;
@@ -244,6 +245,7 @@ pub(crate) struct UiView<'a> {
     pub issues: &'a [FeatureIssue],
     pub safe_mode: Option<&'a SafeModeInfo>,
     pub update_state: &'a UpdateState,
+    pub tap_status: &'a TapStatus,
 }
 
 /// Render the whole window: sidebar plus the active page.

@@ -7,6 +7,7 @@
 pub mod style;
 
 mod engine;
+mod tap_client;
 #[cfg(not(windows))]
 #[path = "unsupported.rs"]
 mod win32;
@@ -22,3 +23,4 @@ pub use style::{
     default_floating, default_monitor_overrides, dynamic_presets, floating_presets,
     monitor_presets, resolve_background, rounded_region,
 };
+pub use tap_client::{TapStatus, TapStatusKind};

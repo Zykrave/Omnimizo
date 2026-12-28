@@ -56,11 +56,7 @@ pub struct BackgroundStyle {
 
 impl Default for BackgroundStyle {
     fn default() -> Self {
-        Self {
-            mode: BackgroundMode::Acrylic,
-            color: [24, 24, 32],
-            opacity: 0.8,
-        }
+        Self::clear()
     }
 }
 
@@ -122,8 +118,14 @@ impl BackgroundStyle {
     }
 
     /// Accent gradient colour in Windows `0xAABBGGRR` byte order.
+    ///
+    /// Acrylic requires a non-zero alpha byte on Windows 10/11 (`0x00` breaks the compositor
+    /// blur effect), so acrylic alpha is clamped to at least `1`.
     pub fn gradient_color(&self) -> u32 {
-        let alpha = (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let mut alpha = (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+        if self.mode == BackgroundMode::Acrylic && alpha == 0 {
+            alpha = 1;
+        }
         (alpha << 24)
             | u32::from(self.color[0])
             | (u32::from(self.color[1]) << 8)
@@ -496,7 +498,12 @@ pub fn background_presets() -> Vec<FeaturePreset> {
             "acrylic",
             "Acrylic",
             "Frosted acrylic with a dark tint.",
-            BackgroundStyle::default().to_value(),
+            BackgroundStyle {
+                mode: BackgroundMode::Acrylic,
+                color: [24, 24, 32],
+                opacity: 0.35,
+            }
+            .to_value(),
         ),
         FeaturePreset::new(
             "solid",
@@ -884,5 +891,19 @@ mod tests {
             }
         }
         assert_eq!(background_count, 4);
+    }
+
+    #[test]
+    fn default_background_is_clear_and_acrylic_clamps_zero_alpha() {
+        let default_style = BackgroundStyle::default();
+        assert_eq!(default_style.mode, BackgroundMode::Clear);
+        assert_eq!(default_style.opacity, 0.0);
+
+        let acrylic = BackgroundStyle {
+            mode: BackgroundMode::Acrylic,
+            color: [16, 32, 48],
+            opacity: 0.0,
+        };
+        assert_eq!(acrylic.gradient_color() >> 24, 1);
     }
 }

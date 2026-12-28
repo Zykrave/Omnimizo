@@ -109,6 +109,7 @@ struct ActiveHelper {
 /// removes it again.
 pub struct HelperManager {
     active: Option<ActiveHelper>,
+    tap_active_pid: Option<u32>,
 }
 
 impl Default for HelperManager {
@@ -120,7 +121,10 @@ impl Default for HelperManager {
 impl HelperManager {
     /// Construct an idle helper manager that has not touched Explorer.
     pub fn new() -> Self {
-        Self { active: None }
+        Self {
+            active: None,
+            tap_active_pid: None,
+        }
     }
 
     /// Static information about the embedded helper.
@@ -173,11 +177,84 @@ impl HelperManager {
         Ok(probe)
     }
 
+    /// Ensure the helper is injected into the current Explorer process and its XAML taskbar
+    /// TAP is started.
+    ///
+    /// Safe to call repeatedly: if Explorer has not restarted and the TAP is already running
+    /// for that process, this is a cheap no-op.
+    pub fn ensure_xaml_tap(&mut self, paths: &AppPaths) -> Result<(), HelperError> {
+        let current_pid = win32::current_explorer_pid().map_err(HelperError::Inject)?;
+        if self.tap_active_pid == Some(current_pid)
+            && self.active.is_some_and(|active| active.pid == current_pid)
+        {
+            return Ok(());
+        }
+        // Explorer restarted or TAP not yet attached.
+        if self.active.is_some_and(|active| active.pid != current_pid) {
+            self.active = None;
+            self.tap_active_pid = None;
+        }
+        self.probe_explorer(paths)?;
+        let active = self.active.ok_or_else(|| {
+            HelperError::Inject("helper failed to stay active after probing Explorer".into())
+        })?;
+        let start_rva =
+            exported_function_rva(EMBEDDED_DLL, "OmnimizoStartXamlTap").ok_or_else(|| {
+                HelperError::Inject(
+                    "the embedded helper DLL does not export OmnimizoStartXamlTap".into(),
+                )
+            })?;
+        let result = win32::call_export_void(
+            active.pid,
+            active.module_base,
+            start_rva,
+            "OmnimizoStartXamlTap",
+        )
+        .map_err(HelperError::Inject)?;
+        if result != 1 {
+            return Err(HelperError::Inject(
+                "OmnimizoStartXamlTap reported failure (see diagnostics for HRESULT)".into(),
+            ));
+        }
+        self.tap_active_pid = Some(active.pid);
+        Ok(())
+    }
+
+    /// Ask the helper inside Explorer to restore original XAML opacities and stop its watcher.
+    pub fn stop_xaml_tap(&mut self) -> Result<(), HelperError> {
+        let Some(active) = self.active else {
+            self.tap_active_pid = None;
+            return Ok(());
+        };
+        if self.tap_active_pid.is_none() {
+            return Ok(());
+        }
+        let Some(stop_rva) = exported_function_rva(EMBEDDED_DLL, "OmnimizoStopXamlTap") else {
+            self.tap_active_pid = None;
+            return Ok(());
+        };
+        let result = win32::call_export_void(
+            active.pid,
+            active.module_base,
+            stop_rva,
+            "OmnimizoStopXamlTap",
+        );
+        self.tap_active_pid = None;
+        result.map(|_| ()).map_err(HelperError::Inject)
+    }
+
     /// Unload the helper from Explorer if it is loaded.
     ///
-    /// Safe to call when nothing is loaded. On failure the manager keeps tracking the loaded
-    /// helper so a later retry or shutdown still attempts to unload it.
+    /// Safe to call when nothing is loaded. If the XAML Diagnostics TAP was registered inside
+    /// Explorer, we restore original XAML opacities and stop the watcher without calling
+    /// `FreeLibrary` because XAML Diagnostics keeps the TAP module referenced for the life
+    /// of that Explorer process.
     pub fn unload(&mut self) -> Result<(), HelperError> {
+        if self.tap_active_pid.is_some() {
+            let result = self.stop_xaml_tap();
+            self.active = None;
+            return result;
+        }
         let Some(active) = self.active.take() else {
             return Ok(());
         };
@@ -193,6 +270,11 @@ impl HelperManager {
 
 impl Drop for HelperManager {
     fn drop(&mut self) {
+        if self.tap_active_pid.is_some() {
+            let _ = self.stop_xaml_tap();
+            self.active = None;
+            return;
+        }
         if let Some(active) = self.active.take() {
             let _ = win32::unload(active.pid, active.module_base);
         }
@@ -275,6 +357,9 @@ mod tests {
             assert_eq!(info.abi_version, HELPER_ABI_VERSION);
             assert!(exported_function_rva(EMBEDDED_DLL, "OmnimizoHelperProbe").is_some());
             assert!(exported_function_rva(EMBEDDED_DLL, "OmnimizoHelperAbiVersion").is_some());
+            assert!(exported_function_rva(EMBEDDED_DLL, "OmnimizoStartXamlTap").is_some());
+            assert!(exported_function_rva(EMBEDDED_DLL, "OmnimizoStopXamlTap").is_some());
+            assert!(exported_function_rva(EMBEDDED_DLL, "DllGetClassObject").is_some());
             assert!(exported_function_rva(EMBEDDED_DLL, "OmnimizoHelperMissing").is_none());
         }
         #[cfg(not(windows))]

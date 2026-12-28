@@ -312,6 +312,23 @@ pub(super) fn show(
                 });
                 ui.add_space(8.0);
             }
+            if id == "taskbar.appearance" {
+                if let Some(updated) = taskbar_appearance_controls(ui, palette, &settings, safe_mode, view.tap_status) {
+                    action = Some(Action::UpdateFeatureSettings {
+                        id: id.to_owned(),
+                        settings: updated,
+                    });
+                }
+                ui.add_space(8.0);
+            } else if id == "taskbar.floating" {
+                if let Some(updated) = taskbar_floating_controls(ui, palette, &settings, safe_mode) {
+                    action = Some(Action::UpdateFeatureSettings {
+                        id: id.to_owned(),
+                        settings: updated,
+                    });
+                }
+                ui.add_space(8.0);
+            }
             if is_empty {
                 ui.add(
                     egui::Label::new(
@@ -413,6 +430,170 @@ pub(super) fn show(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn taskbar_appearance_controls(
+    ui: &mut Ui,
+    palette: Palette,
+    settings: &serde_json::Value,
+    safe_mode: bool,
+    tap_status: &crate::platform::taskbar::TapStatus,
+) -> Option<serde_json::Value> {
+    use crate::platform::taskbar::{BackgroundMode, BackgroundStyle, TapStatusKind};
+
+    let mut style = BackgroundStyle::from_value(settings).unwrap_or_default();
+    let mut changed = false;
+
+    ui.label(
+        RichText::new("Mode")
+            .size(12.0)
+            .strong()
+            .color(palette.secondary),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for mode in BackgroundMode::ALL {
+            let selected = style.mode == mode;
+            let response = widgets::small_button(ui, palette, mode.label(), selected);
+            let response = if safe_mode {
+                response.on_hover_text("Locked while safe mode is active.")
+            } else {
+                response
+            };
+            if response.clicked() && !safe_mode && !selected {
+                style.mode = mode;
+                if mode == BackgroundMode::Clear {
+                    style.opacity = 0.0;
+                } else if mode == BackgroundMode::Solid && style.opacity < 0.85 {
+                    style.opacity = 1.0;
+                } else if mode == BackgroundMode::Acrylic && style.opacity == 0.0 {
+                    style.opacity = 0.35;
+                } else if mode == BackgroundMode::Blur && style.opacity == 0.0 {
+                    style.opacity = 0.45;
+                }
+                changed = true;
+            }
+        }
+    });
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Tint color")
+                .size(12.0)
+                .strong()
+                .color(palette.secondary),
+        );
+        let mut color = style.color;
+        let picker = ui.add_enabled_ui(!safe_mode, |ui| ui.color_edit_button_srgb(&mut color));
+        if picker.inner.changed() && !safe_mode {
+            style.color = color;
+            changed = true;
+        }
+    });
+
+    ui.add_space(8.0);
+    let mut pct = (style.opacity * 100.0).round() as f32;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Opacity")
+                .size(12.0)
+                .strong()
+                .color(palette.secondary),
+        );
+        let slider = ui.add_enabled(
+            !safe_mode,
+            egui::Slider::new(&mut pct, 0.0..=100.0)
+                .step_by(1.0)
+                .suffix("%"),
+        );
+        if slider.changed() && !safe_mode {
+            style.opacity = (f64::from(pct) / 100.0).clamp(0.0, 1.0);
+            changed = true;
+        }
+    });
+
+    ui.add_space(8.0);
+    let (tone, text) = match tap_status.kind {
+        TapStatusKind::Active => (
+            palette.success,
+            format!(
+                "Windows 11 XAML hook: Active ({} layer(s) tracked)",
+                tap_status.elements_found
+            ),
+        ),
+        TapStatusKind::Initializing => (
+            palette.warning,
+            "Windows 11 XAML hook: Initializing in Explorer...".to_owned(),
+        ),
+        TapStatusKind::Error => (
+            palette.danger,
+            format!(
+                "Windows 11 XAML hook: Error ({})",
+                tap_status
+                    .error
+                    .as_deref()
+                    .unwrap_or("see diagnostics for details")
+            ),
+        ),
+        TapStatusKind::Idle => (
+            palette.secondary,
+            "Windows 11 XAML hook: Idle (attaches when enabled)".to_owned(),
+        ),
+    };
+    ui.horizontal_wrapped(|ui| {
+        widgets::status_dot(ui, tone);
+        ui.label(RichText::new(text).size(11.0).color(palette.secondary));
+    });
+
+    changed.then(|| style.to_value())
+}
+
+fn taskbar_floating_controls(
+    ui: &mut Ui,
+    palette: Palette,
+    settings: &serde_json::Value,
+    safe_mode: bool,
+) -> Option<serde_json::Value> {
+    use crate::platform::taskbar::{FloatingStyle, style::MAX_LOGICAL_INSET};
+
+    let mut style = FloatingStyle::from_value(settings).unwrap_or_default();
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Margin")
+                .size(12.0)
+                .strong()
+                .color(palette.secondary),
+        );
+        let slider = ui.add_enabled(
+            !safe_mode,
+            egui::Slider::new(&mut style.margin, 0..=MAX_LOGICAL_INSET).suffix(" px"),
+        );
+        if slider.changed() && !safe_mode {
+            changed = true;
+        }
+    });
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Corner radius")
+                .size(12.0)
+                .strong()
+                .color(palette.secondary),
+        );
+        let slider = ui.add_enabled(
+            !safe_mode,
+            egui::Slider::new(&mut style.corner_radius, 0..=MAX_LOGICAL_INSET).suffix(" px"),
+        );
+        if slider.changed() && !safe_mode {
+            changed = true;
+        }
+    });
+
+    changed.then(|| style.to_value())
+}
+
 fn header_card(
     ui: &mut Ui,
     palette: Palette,

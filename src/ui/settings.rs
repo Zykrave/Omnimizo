@@ -636,7 +636,7 @@ pub(super) fn show_diagnostics(
     ui.add_space(12.0);
     feature_summary_card(ui, palette, view);
     ui.add_space(12.0);
-    helper_card(ui, palette);
+    helper_card(ui, palette, view);
     ui.add_space(12.0);
     configuration_health_card(ui, palette, state, view);
     ui.add_space(12.0);
@@ -809,8 +809,9 @@ fn feature_summary_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>) {
     });
 }
 
-fn helper_card(ui: &mut Ui, palette: Palette) {
+fn helper_card(ui: &mut Ui, palette: Palette, view: &UiView<'_>) {
     let info = crate::platform::helper::embedded_info();
+    let tap = view.tap_status;
     widgets::card(palette, 18).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
@@ -852,8 +853,39 @@ fn helper_card(ui: &mut Ui, palette: Palette) {
             }
         });
         ui.add_space(6.0);
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let tone = match tap.kind {
+                crate::platform::taskbar::TapStatusKind::Active => palette.success,
+                crate::platform::taskbar::TapStatusKind::Initializing => palette.warning,
+                crate::platform::taskbar::TapStatusKind::Error => palette.danger,
+                crate::platform::taskbar::TapStatusKind::Idle => palette.secondary,
+            };
+            widgets::status_dot(ui, tone);
+            ui.label(
+                RichText::new(format!(
+                    "XAML taskbar hook: {} ({} layer(s), HRESULT 0x{:08X})",
+                    tap.kind.label(),
+                    tap.elements_found,
+                    tap.last_hresult as u32
+                ))
+                .size(12.0)
+                .color(palette.text),
+            );
+        });
+        if let Some(error) = &tap.error {
+            ui.add(
+                Label::new(
+                    RichText::new(error.as_str())
+                        .size(11.0)
+                        .color(palette.danger),
+                )
+                .wrap(),
+            );
+        }
+        ui.add_space(4.0);
         let message = if info.embedded {
-            "Omnimizo embeds its own helper DLL for opt-in, compatibility-gated shell features. No helper-backed feature is active in this build, so the helper is only loaded when a feature requests it and is unloaded on exit."
+            "Omnimizo embeds its own helper DLL for the Windows 11 XAML taskbar transparency hook. It attaches to Explorer when a taskbar background feature is active, hides the opaque XAML fill/border layers so composition effects show through, and restores original opacities on disable or exit."
         } else {
             "This build was compiled without omnimizo_helper.dll. Helper-backed features stay unavailable until the helper is built and the app is rebuilt."
         };
