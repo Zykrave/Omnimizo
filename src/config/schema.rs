@@ -404,8 +404,10 @@ mod tests {
             .insert("Bad/Name".into(), ProfileConfig::default());
         assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
 
-        let mut config = AppConfig::default();
-        config.active_profile = Some("Missing".into());
+        let config = AppConfig {
+            active_profile: Some("Missing".into()),
+            ..AppConfig::default()
+        };
         assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
 
         let mut config = AppConfig::default();
