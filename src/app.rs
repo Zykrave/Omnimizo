@@ -8,6 +8,7 @@ use crate::config::{AppConfig, ConfigStore, LoadStatus, ThemeMode};
 use crate::error::OmnimizoError;
 use crate::features::{FeatureHost, FeatureIssue, FeatureRegistry};
 use crate::platform::helper::HelperManager;
+use crate::platform::shell_settings::ShellSettingsEngine;
 use crate::platform::taskbar::{POLL_INTERVAL, TaskbarEngine};
 use crate::platform::taskbar_behavior::TaskbarBehaviorEngine;
 use crate::platform::{self, CompatibilityReport};
@@ -25,6 +26,7 @@ struct Startup {
     registry: FeatureRegistry,
     taskbar: TaskbarEngine,
     behavior: TaskbarBehaviorEngine,
+    shell_settings: ShellSettingsEngine,
     helper: HelperManager,
     state: UiState,
     load_status: LoadStatus,
@@ -45,11 +47,13 @@ impl Startup {
         let mut registry = crate::features::builtin::build_registry(&compatibility);
         let mut taskbar = TaskbarEngine::new();
         let mut behavior = TaskbarBehaviorEngine::new();
+        let mut shell_settings = ShellSettingsEngine::new();
         let mut helper = HelperManager::new();
         let issues = {
             let mut host = FeatureHost::new(&compatibility, &paths)
                 .with_taskbar(&mut taskbar)
                 .with_behavior(&mut behavior)
+                .with_shell_settings(&mut shell_settings)
                 .with_helper(&mut helper);
             registry.apply_config(&mut config, &mut host)
         };
@@ -88,6 +92,7 @@ impl Startup {
             registry,
             taskbar,
             behavior,
+            shell_settings,
             helper,
             state,
             load_status: outcome.status,
@@ -105,6 +110,7 @@ pub struct OmnimizoApp {
     registry: FeatureRegistry,
     taskbar: TaskbarEngine,
     behavior: TaskbarBehaviorEngine,
+    shell_settings: ShellSettingsEngine,
     helper: HelperManager,
     state: UiState,
     load_status: LoadStatus,
@@ -128,6 +134,7 @@ impl OmnimizoApp {
             registry: startup.registry,
             taskbar: startup.taskbar,
             behavior: startup.behavior,
+            shell_settings: startup.shell_settings,
             helper: startup.helper,
             state: startup.state,
             load_status: startup.load_status,
@@ -201,6 +208,7 @@ impl OmnimizoApp {
                     let mut host = FeatureHost::new(&self.compatibility, &self.paths)
                         .with_taskbar(&mut self.taskbar)
                         .with_behavior(&mut self.behavior)
+                        .with_shell_settings(&mut self.shell_settings)
                         .with_helper(&mut self.helper);
                     self.registry.set_enabled(&id, enabled, &mut host)
                 };
@@ -227,6 +235,7 @@ impl OmnimizoApp {
                     let mut host = FeatureHost::new(&self.compatibility, &self.paths)
                         .with_taskbar(&mut self.taskbar)
                         .with_behavior(&mut self.behavior)
+                        .with_shell_settings(&mut self.shell_settings)
                         .with_helper(&mut self.helper);
                     self.registry.reset_settings(&id, &mut host)
                 };
@@ -244,6 +253,7 @@ impl OmnimizoApp {
                     let mut host = FeatureHost::new(&self.compatibility, &self.paths)
                         .with_taskbar(&mut self.taskbar)
                         .with_behavior(&mut self.behavior)
+                        .with_shell_settings(&mut self.shell_settings)
                         .with_helper(&mut self.helper);
                     self.registry.update_settings(&id, settings, &mut host)
                 };
@@ -278,6 +288,7 @@ impl OmnimizoApp {
             let mut host = FeatureHost::new(&self.compatibility, &self.paths)
                 .with_taskbar(&mut self.taskbar)
                 .with_behavior(&mut self.behavior)
+                .with_shell_settings(&mut self.shell_settings)
                 .with_helper(&mut self.helper);
             let restore_errors = self.registry.restore_all(&mut host);
             let issues = self.registry.apply_config(&mut config, &mut host);
@@ -365,6 +376,7 @@ impl eframe::App for OmnimizoApp {
             let mut host = FeatureHost::new(&self.compatibility, &self.paths)
                 .with_taskbar(&mut self.taskbar)
                 .with_behavior(&mut self.behavior)
+                .with_shell_settings(&mut self.shell_settings)
                 .with_helper(&mut self.helper);
             let errors = self.registry.restore_all(&mut host);
             let helper_result = host.helper_mut().map(HelperManager::unload);
@@ -388,6 +400,9 @@ impl eframe::App for OmnimizoApp {
         }
         if let Err(error) = self.behavior.restore() {
             tracing::error!(%error, "taskbar behavior cleanup failed during shutdown");
+        }
+        if let Err(error) = self.shell_settings.restore() {
+            tracing::error!(%error, "Start menu and File Explorer settings cleanup failed during shutdown");
         }
     }
 }

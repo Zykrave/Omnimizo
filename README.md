@@ -4,11 +4,12 @@ Omnimizo is an independent native Windows 11 customization app written in Rust. 
 the real Windows taskbar and shell UI; it does not ship a third-party plugin runtime or a
 replacement taskbar.
 
-> Status: Phase 4 native taskbar behavior engine and in-process helper infrastructure
-> (experimental). Seven taskbar features are backed by real engines: four taskbar appearance
-> features that modify the real taskbar windows, and three taskbar behavior features that use
-> documented per-user Windows mechanisms. All other catalogued features remain honestly marked
-> unavailable with a reason until a real backend exists.
+> Status: Phase 5 Start menu and File Explorer feasibility gates (experimental). Ten features
+> are backed by real engines: four taskbar appearance features that modify the real taskbar
+> windows, three taskbar behavior features, and three Start menu / File Explorer settings that
+> use documented per-user Windows registry values with capture and restore. All other
+> catalogued features remain honestly marked unavailable with a reason until a real backend
+> exists.
 
 ## Tech stack
 
@@ -52,12 +53,13 @@ unavailable.
 - `src/runtime/` — per-user paths, local rolling logs, single-instance mutex
 - `src/platform/` — Windows build detection, compatibility classification, native dialogs,
   the out-of-process taskbar appearance engine (`taskbar/`), the native taskbar behavior
-  engine (`taskbar_behavior/`), and in-process helper management (`helper/`)
+  engine (`taskbar_behavior/`), the per-user Start menu and Explorer settings engine
+  (`shell_settings/`), and in-process helper management (`helper/`)
 - `crates/omnimizo-helper/` — Omnimizo's own in-process helper DLL (ABI v1)
 - `build.rs` — embeds the built helper DLL into the app without failing when it is absent
 - `src/config/` — versioned JSON schema, migrations, atomic store, recovery, import/export
 - `src/features/` — feature catalog, registry, lifecycle contract, runtime states, built-in
-  taskbar backends (`builtin.rs`)
+  taskbar and shell-settings backends (`builtin.rs`)
 - `src/error.rs` — application and configuration errors
 - `.github/workflows/ci.yml` — Windows CI and artifact upload
 - `docs/superpowers/specs/` — approved design
@@ -167,13 +169,48 @@ Helper infrastructure is in place for those future features:
 - The helper is never loaded automatically and no feature uses it yet. Diagnostics shows
   whether the build embeds the helper, its ABI version, and its size.
 
+## Phase 5 Start menu and File Explorer feasibility gates
+
+Three Start menu / File Explorer features are backed by per-user Windows registry values,
+each captured before the first write and restored exactly (including deleting the value when it
+did not exist before) on disable, failed operations, and exit:
+
+- **Start menu transparency** (`start.transparency`): writes `EnableTransparency` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`. This is the Windows
+  transparency-effects switch that controls whether the native Start menu background is
+  translucent; it affects other translucent Windows surfaces too.
+- **Custom context menu appearance** (`explorer.context_menu_style`): writes
+  `AppsUseLightTheme` under the same key (`0` dark, `1` light). Native Explorer context menus
+  follow the Windows application theme, so this changes the app theme for all apps. The
+  feature description states that explicitly.
+- **Explorer spacing** (`explorer.spacing`): writes `UseCompactMode` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` (`1` compact, `0`
+  comfortable). Explorer windows may need a refresh to apply it.
+
+Theme changes broadcast `WM_SETTINGCHANGE` with the `ImmersiveColorSet` area so the shell and
+DWM reload personalisation values promptly; failure to send the notification is ignored because
+the registry write already succeeded. The state machine is unit-tested against a fake backend
+that never touches the real registry. All three are compatibility-gated as **Experimental** on
+Windows 11 24H2+ x64 and require no administrator rights.
+
+Feasibility gates keep the remaining Phase 5 entries honest and **Unsupported** with explicit
+reasons instead of approximating them:
+
+- Start button colour, icon, size, and Start menu surfaces need Start menu XAML or
+  visual-tree hooks that are not implemented. Start menu positioning has no supported,
+  reversible Windows mechanism.
+- Folder sizes and size units need an in-Explorer shell extension or helper hooks.
+- Independent dark context menus have no Windows setting (the app theme switch is offered
+  separately); the extension-change warning has no supported per-user switch.
+
 ## Roadmap
 
 - Phase 1: foundation, configuration, feature registry, CI
 - Phase 2: full interface and theme engine
 - Phase 3: native taskbar appearance engine
-- Phase 4: native taskbar behavior + helper infrastructure (current)
-- Phases 5–8: native shell features, profiles, recovery, packaging
+- Phase 4: native taskbar behavior + helper infrastructure
+- Phase 5: Start menu and File Explorer feasibility gates (current)
+- Phases 6–8: shell/notifications and profiles, tray and recovery, packaging
 
 See `docs/superpowers/specs/2026-12-27-omnimizo-design.md` for the design and feasibility
 policy. Features that cannot be implemented natively and reversibly are marked Unsupported

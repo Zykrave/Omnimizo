@@ -88,7 +88,7 @@ pub(super) fn show(
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "This backend changes native taskbar windows from outside Explorer. Shell behaviour can differ between Windows builds, and Omnimizo verifies taskbar window handles before each apply. Changes are restored when the feature is disabled or Omnimizo exits.",
+                            "This backend changes native Windows shell state through supported mechanisms that can behave differently between shell builds. Omnimizo captures the original state before applying, rolls back failed updates, and restores changes when the feature is disabled or Omnimizo exits.",
                         )
                         .size(13.0)
                         .color(palette.text),

@@ -9,6 +9,7 @@
 pub mod compatibility;
 pub mod dialogs;
 pub mod helper;
+pub mod shell_settings;
 pub mod taskbar;
 pub mod taskbar_behavior;
 

@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::platform::CompatibilityReport;
 use crate::platform::helper::HelperManager;
+use crate::platform::shell_settings::ShellSettingsEngine;
 use crate::platform::taskbar::TaskbarEngine;
 use crate::platform::taskbar_behavior::TaskbarBehaviorEngine;
 use crate::runtime::AppPaths;
@@ -390,6 +391,7 @@ pub struct FeatureHost<'a> {
     paths: &'a AppPaths,
     taskbar: Option<&'a mut TaskbarEngine>,
     behavior: Option<&'a mut TaskbarBehaviorEngine>,
+    shell_settings: Option<&'a mut ShellSettingsEngine>,
     helper: Option<&'a mut HelperManager>,
 }
 
@@ -401,6 +403,7 @@ impl<'a> FeatureHost<'a> {
             paths,
             taskbar: None,
             behavior: None,
+            shell_settings: None,
             helper: None,
         }
     }
@@ -414,6 +417,12 @@ impl<'a> FeatureHost<'a> {
     /// Attach the shared taskbar behavior engine.
     pub fn with_behavior(mut self, behavior: &'a mut TaskbarBehaviorEngine) -> Self {
         self.behavior = Some(behavior);
+        self
+    }
+
+    /// Attach the shared Start menu and File Explorer settings engine.
+    pub fn with_shell_settings(mut self, shell_settings: &'a mut ShellSettingsEngine) -> Self {
+        self.shell_settings = Some(shell_settings);
         self
     }
 
@@ -431,6 +440,11 @@ impl<'a> FeatureHost<'a> {
     /// Mutable access to the shared taskbar behavior engine when one is attached.
     pub fn behavior_mut(&mut self) -> Option<&mut TaskbarBehaviorEngine> {
         self.behavior.as_deref_mut()
+    }
+
+    /// Mutable access to the shell settings engine when one is attached.
+    pub fn shell_settings_mut(&mut self) -> Option<&mut ShellSettingsEngine> {
+        self.shell_settings.as_deref_mut()
     }
 
     /// Mutable access to the helper manager when one is attached.

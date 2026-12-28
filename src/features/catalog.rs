@@ -120,42 +120,58 @@ pub fn planned_features() -> Vec<FeatureMetadata> {
             "Recolour the native Start button independently of the taskbar.",
             StartMenu,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Requires Start menu visual-tree hooks or XAML patching that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "start.button_icon",
             "Custom Start button icon",
             "Replace the native Start button artwork with a custom image.",
             StartMenu,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Replacing Start button artwork requires shell resource or XAML patching that is not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "start.transparency",
             "Start menu transparency",
-            "Make the native Start menu background translucent.",
+            "Turn Windows transparency effects on or off, which controls whether the native Start menu background is translucent.",
             StartMenu,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "start.button_size",
             "Start button size",
             "Change the size of the native Start button.",
             StartMenu,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Resizing the native Start button requires Start menu layout hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "start.position",
             "Start menu positioning",
             "Reposition the native Start menu on screen.",
             StartMenu,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Windows does not expose a supported way to move the Start menu, so no reversible native mechanism exists.".into(),
+        )),
         FeatureMetadata::planned(
             "start.appearance",
             "Start menu appearance",
             "Customise colours and surfaces of the native Start menu.",
             StartMenu,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Custom Start menu surfaces require Start menu XAML styling hooks that are not implemented in this build.".into(),
+        )),
         // File Explorer
         FeatureMetadata::planned(
             "explorer.folder_sizes",
@@ -163,42 +179,56 @@ pub fn planned_features() -> Vec<FeatureMetadata> {
             "Show folder sizes in native File Explorer windows using bounded background work.",
             FileExplorer,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Showing folder sizes in Explorer requires an in-Explorer shell extension or helper hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "explorer.size_units",
             "Human-readable sizes",
             "Display sizes in familiar units, including IEC units such as KiB and MiB.",
             FileExplorer,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Changing size unit formatting requires patching Explorer's file list, which is not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "explorer.dark_context_menu",
             "Dark context menus",
             "Use dark native Explorer context menus independently of the system theme.",
             FileExplorer,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Windows has no independent per-menu dark mode setting. Use Custom context menu appearance to switch the Windows app theme instead; it affects all apps.".into(),
+        )),
         FeatureMetadata::planned(
             "explorer.context_menu_style",
             "Custom context menu appearance",
-            "Customise the look of native File Explorer context menus.",
+            "Choose dark or light for the Windows app theme that native File Explorer context menus follow. This also changes the app theme for other apps.",
             FileExplorer,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         FeatureMetadata::planned(
             "explorer.extension_warning",
             "Disable extension warning",
             "Skip the confirmation shown when changing a file's extension.",
             FileExplorer,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Windows does not expose a supported per-user setting to skip the extension-change warning; patching Explorer is not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "explorer.spacing",
             "Explorer spacing",
-            "Adjust item density and spacing in native File Explorer windows.",
+            "Switch native File Explorer between compact and comfortable item spacing. Explorer windows may need a refresh to apply it.",
             FileExplorer,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Experimental),
         // Shell and notifications
         FeatureMetadata::planned(
             "shell.notification_position",
@@ -288,7 +318,7 @@ mod tests {
 
     #[test]
     fn catalog_marks_only_backed_features_available() {
-        const BACKED_IDS: [&str; 7] = [
+        const BACKED_IDS: [&str; 10] = [
             "taskbar.appearance",
             "taskbar.floating",
             "taskbar.per_monitor",
@@ -296,6 +326,9 @@ mod tests {
             "taskbar.auto_hide",
             "taskbar.size",
             "taskbar.alignment",
+            "start.transparency",
+            "explorer.context_menu_style",
+            "explorer.spacing",
         ];
         let features = planned_features();
         let mut backed = 0;
