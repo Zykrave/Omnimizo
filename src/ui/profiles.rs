@@ -10,7 +10,7 @@ pub(super) fn show(
     ui: &mut Ui,
     palette: Palette,
     state: &mut UiState,
-    _view: &UiView<'_>,
+    view: &UiView<'_>,
 ) -> Option<Action> {
     let mut action = None;
     widgets::page_heading(
