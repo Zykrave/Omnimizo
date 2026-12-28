@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod features;
 pub mod platform;
+pub mod profiles;
 pub mod runtime;
 pub mod theme;
 pub mod ui;

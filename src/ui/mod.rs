@@ -6,6 +6,7 @@
 
 mod dashboard;
 mod detail;
+mod profiles;
 mod settings;
 mod sidebar;
 mod widgets;
@@ -27,6 +28,8 @@ pub enum Page {
     Dashboard,
     /// Pinned features.
     Favorites,
+    /// Saved feature-set profiles.
+    Profiles,
     /// Features belonging to one category.
     Category(Category),
     /// Detail page for one feature ID.
@@ -43,6 +46,7 @@ impl Page {
         match self {
             Self::Dashboard => "Dashboard".into(),
             Self::Favorites => "Favorites".into(),
+            Self::Profiles => "Profiles".into(),
             Self::Category(category) => category.label().into(),
             Self::Feature(id) => registry
                 .get(id)
@@ -103,6 +107,21 @@ pub enum Action {
         /// Canonical settings payload supplied by the backend preset.
         settings: serde_json::Value,
     },
+    /// Save the current feature states and settings under a profile name.
+    SaveProfile {
+        /// User-entered profile name.
+        name: String,
+    },
+    /// Restore active features and apply a saved profile.
+    ApplyProfile {
+        /// Saved profile name.
+        name: String,
+    },
+    /// Delete a saved profile.
+    DeleteProfile {
+        /// Saved profile name.
+        name: String,
+    },
     /// Apply a parsed, migrated imported configuration.
     ApplyImported(AppConfig),
     /// Flush the pending configuration save immediately.
@@ -117,6 +136,8 @@ pub struct UiState {
     pub page: Page,
     /// Feature search query.
     pub search: String,
+    /// Profile name being edited on the Profiles page.
+    pub profile_name: String,
     /// Import/export text box contents.
     pub import_text: String,
     /// Path used by the file export/import buttons.
@@ -140,6 +161,7 @@ impl UiState {
             config,
             page: Page::Dashboard,
             search: String::new(),
+            profile_name: String::new(),
             import_text: String::new(),
             import_path: default_export_path,
             notice: None,
@@ -285,6 +307,7 @@ pub(crate) fn render(
                                 Page::Favorites => {
                                     dashboard::show_favorites(ui, palette, state, view)
                                 }
+                                Page::Profiles => profiles::show(ui, palette, state, view),
                                 Page::Category(category) => {
                                     dashboard::show_category(ui, palette, state, view, category)
                                 }

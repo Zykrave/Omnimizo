@@ -12,6 +12,7 @@ use crate::platform::shell_settings::ShellSettingsEngine;
 use crate::platform::taskbar::{POLL_INTERVAL, TaskbarEngine};
 use crate::platform::taskbar_behavior::TaskbarBehaviorEngine;
 use crate::platform::{self, CompatibilityReport};
+use crate::profiles;
 use crate::runtime::{self, APPLICATION_INSTANCE_NAME, AppPaths, InstanceError, SingleInstance};
 use crate::theme::{self, Palette};
 use crate::ui::{Action, NoticeKind, Page, UiState, UiView};
@@ -263,6 +264,73 @@ impl OmnimizoApp {
                     Ok(()) => self
                         .state
                         .set_notice(NoticeKind::Success, "Feature settings updated."),
+                    Err(error) => self.state.set_notice(NoticeKind::Error, error.to_string()),
+                }
+            }
+            Action::SaveProfile { name } => {
+                match profiles::save_profile(&mut self.state.config, &name, &self.registry) {
+                    Ok(()) => {
+                        let saved = name.trim().to_owned();
+                        self.state.profile_name.clear();
+                        self.state.mark_dirty();
+                        self.state
+                            .set_notice(NoticeKind::Success, format!("Profile \"{saved}\" saved."));
+                    }
+                    Err(error) => self.state.set_notice(NoticeKind::Error, error.to_string()),
+                }
+            }
+            Action::ApplyProfile { name } => {
+                let result = {
+                    let mut host = FeatureHost::new(&self.compatibility, &self.paths)
+                        .with_taskbar(&mut self.taskbar)
+                        .with_behavior(&mut self.behavior)
+                        .with_shell_settings(&mut self.shell_settings)
+                        .with_helper(&mut self.helper);
+                    profiles::apply_profile(
+                        &name,
+                        &mut self.state.config,
+                        &mut self.registry,
+                        &mut host,
+                    )
+                };
+                self.registry.sync_config(&mut self.state.config);
+                self.state.mark_dirty();
+                match result {
+                    Ok(outcome) => {
+                        let count = outcome.issues.len();
+                        self.warnings = outcome
+                            .issues
+                            .iter()
+                            .map(|issue| format!("{}: {}", issue.feature_id, issue.message))
+                            .collect();
+                        self.issues = outcome.issues;
+                        if count == 0 {
+                            self.state.set_notice(
+                                NoticeKind::Success,
+                                format!("Profile \"{}\" applied.", name.trim()),
+                            );
+                        } else {
+                            self.state.set_notice(
+                                NoticeKind::Warning,
+                                format!(
+                                    "Profile \"{}\" applied with {count} issue(s). See diagnostics for details.",
+                                    name.trim()
+                                ),
+                            );
+                        }
+                    }
+                    Err(error) => self.state.set_notice(NoticeKind::Error, error.to_string()),
+                }
+            }
+            Action::DeleteProfile { name } => {
+                match profiles::delete_profile(&mut self.state.config, &name) {
+                    Ok(()) => {
+                        self.state.mark_dirty();
+                        self.state.set_notice(
+                            NoticeKind::Success,
+                            format!("Profile \"{}\" deleted.", name.trim()),
+                        );
+                    }
                     Err(error) => self.state.set_notice(NoticeKind::Error, error.to_string()),
                 }
             }
@@ -571,7 +639,7 @@ mod tests {
         fs::create_dir_all(paths.roaming_dir()).expect("create roaming dir");
         fs::write(
             paths.config_file(),
-            r#"{"schema_version":2,"ui":{"theme":"light","accent":[92,168,245],"favorites":["taskbar.appearance"]},"features":{}}"#,
+            r#"{"schema_version":3,"ui":{"theme":"light","accent":[92,168,245],"favorites":["taskbar.appearance"]},"features":{}}"#,
         )
         .expect("write config");
 

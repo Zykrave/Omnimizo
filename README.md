@@ -4,10 +4,11 @@ Omnimizo is an independent native Windows 11 customization app written in Rust. 
 the real Windows taskbar and shell UI; it does not ship a third-party plugin runtime or a
 replacement taskbar.
 
-> Status: Phase 5 Start menu and File Explorer feasibility gates (experimental). Ten features
-> are backed by real engines: four taskbar appearance features that modify the real taskbar
-> windows, three taskbar behavior features, and three Start menu / File Explorer settings that
-> use documented per-user Windows registry values with capture and restore. All other
+> Status: Phase 6 shell/notification feasibility gates and profile engine (experimental). Ten
+> features are backed by real engines: four taskbar appearance features that modify the real
+> taskbar windows, three taskbar behavior features, and three Start menu / File Explorer
+> settings that use documented per-user Windows registry values with capture and restore.
+> Named feature-set profiles are saved in configuration schema version 3. All other
 > catalogued features remain honestly marked unavailable with a reason until a real backend
 > exists.
 
@@ -49,7 +50,8 @@ unavailable.
 
 - `src/app.rs` — application orchestration, theme sync, debounced autosave, shutdown restore
 - `src/theme.rs` — dark and light palettes, accent presets, egui style application
-- `src/ui/` — sidebar, dashboard, search, favorites, feature detail, settings, diagnostics
+- `src/ui/` — sidebar, dashboard, search, favorites, profiles, feature detail, settings,
+  diagnostics
 - `src/runtime/` — per-user paths, local rolling logs, single-instance mutex
 - `src/platform/` — Windows build detection, compatibility classification, native dialogs,
   the out-of-process taskbar appearance engine (`taskbar/`), the native taskbar behavior
@@ -60,6 +62,7 @@ unavailable.
 - `src/config/` — versioned JSON schema, migrations, atomic store, recovery, import/export
 - `src/features/` — feature catalog, registry, lifecycle contract, runtime states, built-in
   taskbar and shell-settings backends (`builtin.rs`)
+- `src/profiles/` — saved feature-set snapshots: save, apply, delete, and restore-first switch
 - `src/error.rs` — application and configuration errors
 - `.github/workflows/ci.yml` — Windows CI and artifact upload
 - `docs/superpowers/specs/` — approved design
@@ -203,14 +206,43 @@ reasons instead of approximating them:
 - Independent dark context menus have no Windows setting (the app theme switch is offered
   separately); the extension-change warning has no supported per-user switch.
 
+## Phase 6 shell/notification feasibility gates and profile engine
+
+All seven shell and notification catalog entries stay **Unsupported** with explicit
+feasibility reasons instead of approximating them:
+
+- Native notification placement, monitor selection, and card appearance are owned by the
+  shell toast presenter and have no documented per-user settings; changing them requires
+  in-process shell hooks that are not implemented in this build.
+- Quick Settings button customisation has no documented API or per-user value, and editing
+  the shell's opaque panel state is not implemented.
+- Windows 11 has no documented Control Center layout API, and the native volume and
+  clock/calendar flyouts expose no documented appearance settings.
+
+The profile engine adds saved feature-set snapshots:
+
+- Configuration schema version 3 adds a `profiles` map and `active_profile`; version 0, 1,
+  and 2 files migrate automatically on load and import, and exports include saved profiles.
+- The new **Profiles** page saves the current feature states and settings under a validated
+  name (letters, digits, spaces, `-`, and `_`, up to 40 characters), applies a saved profile,
+  or deletes one. Saving over an existing name replaces that profile.
+- Applying a profile first restores every currently active feature. If any restore fails,
+  the switch is aborted before new features are enabled. Otherwise the profile is applied
+  through the normal registry pipeline: unsupported enabled entries are turned off and
+  reported, failed enables are reported, features missing from an older profile reset to
+  their disabled defaults, and unknown future feature IDs are preserved.
+- Profiles are stored in the autosaved per-user configuration and require no administrator
+  rights.
+
 ## Roadmap
 
 - Phase 1: foundation, configuration, feature registry, CI
 - Phase 2: full interface and theme engine
 - Phase 3: native taskbar appearance engine
 - Phase 4: native taskbar behavior + helper infrastructure
-- Phase 5: Start menu and File Explorer feasibility gates (current)
-- Phases 6–8: shell/notifications and profiles, tray and recovery, packaging
+- Phase 5: Start menu and File Explorer feasibility gates
+- Phase 6: shell/notification feasibility gates and profile engine (current)
+- Phases 7–8: tray and recovery, packaging
 
 See `docs/superpowers/specs/2026-12-27-omnimizo-design.md` for the design and feasibility
 policy. Features that cannot be implemented natively and reversibly are marked Unsupported

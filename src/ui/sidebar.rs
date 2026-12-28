@@ -61,6 +61,20 @@ pub(super) fn show(
                         state.page = Page::Favorites;
                         state.search.clear();
                     }
+                    let profile_count = state.config.profiles.len();
+                    if widgets::nav_item(
+                        ui,
+                        palette,
+                        "P",
+                        "Profiles",
+                        state.page == Page::Profiles,
+                        Some(profile_count),
+                    )
+                    .clicked()
+                    {
+                        state.page = Page::Profiles;
+                        state.search.clear();
+                    }
 
                     ui.add_space(12.0);
                     widgets::section_label(ui, palette, "Features");

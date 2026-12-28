@@ -9,7 +9,35 @@ use crate::error::ConfigError;
 use crate::features::FeatureId;
 
 /// Schema version written by this build.
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+
+/// Maximum profile name length in characters.
+pub const MAX_PROFILE_NAME_LEN: usize = 40;
+
+/// Validate a user-facing profile name.
+///
+/// Names are trimmed by callers before validation, contain only ASCII letters, digits,
+/// spaces, hyphens, and underscores, and are at most [`MAX_PROFILE_NAME_LEN`] characters.
+pub fn validate_profile_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("profile name cannot be empty".into());
+    }
+    if name.chars().count() > MAX_PROFILE_NAME_LEN {
+        return Err(format!(
+            "profile name must be at most {MAX_PROFILE_NAME_LEN} characters"
+        ));
+    }
+    if name.trim() != name {
+        return Err("profile name cannot start or end with whitespace".into());
+    }
+    if !name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, ' ' | '-' | '_'))
+    {
+        return Err("profile name may contain only letters, digits, spaces, '-' and '_'".into());
+    }
+    Ok(())
+}
 
 /// Theme preference persisted in the user's configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -50,6 +78,14 @@ pub struct UiConfig {
     pub favorites: BTreeSet<String>,
 }
 
+/// A named snapshot of feature states and settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProfileConfig {
+    /// Feature states and settings captured in this profile, keyed by feature ID.
+    pub features: BTreeMap<String, StoredFeatureConfig>,
+}
+
 /// Persisted Omnimizo configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -61,6 +97,12 @@ pub struct AppConfig {
     /// Per-feature persisted state, keyed by stable feature ID.
     #[serde(default)]
     pub features: BTreeMap<String, StoredFeatureConfig>,
+    /// Named feature-set profiles, keyed by validated profile name.
+    #[serde(default)]
+    pub profiles: BTreeMap<String, ProfileConfig>,
+    /// Profile most recently applied or saved.
+    #[serde(default)]
+    pub active_profile: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -69,6 +111,8 @@ impl Default for AppConfig {
             schema_version: CURRENT_SCHEMA_VERSION,
             ui: UiConfig::default(),
             features: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            active_profile: None,
         }
     }
 }
@@ -127,17 +171,43 @@ pub fn validate(config: &AppConfig) -> Result<(), ConfigError> {
         })?;
     }
 
-    for (id, feature) in &config.features {
+    validate_feature_map(&config.features, "feature")?;
+
+    for (name, profile) in &config.profiles {
+        validate_profile_name(name).map_err(|message| {
+            ConfigError::Validation(format!("invalid profile name '{name}': {message}"))
+        })?;
+        validate_feature_map(&profile.features, "profile feature")?;
+    }
+
+    if let Some(active) = &config.active_profile {
+        validate_profile_name(active).map_err(|message| {
+            ConfigError::Validation(format!("invalid active profile name '{active}': {message}"))
+        })?;
+        if !config.profiles.contains_key(active) {
+            return Err(ConfigError::Validation(format!(
+                "active profile '{active}' does not exist"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_feature_map(
+    features: &BTreeMap<String, StoredFeatureConfig>,
+    context: &str,
+) -> Result<(), ConfigError> {
+    for (id, feature) in features {
         FeatureId::new(id).map_err(|error| {
             ConfigError::Validation(format!("invalid feature id '{id}': {error}"))
         })?;
         if !feature.settings.is_object() {
             return Err(ConfigError::Validation(format!(
-                "settings for feature '{id}' must be a JSON object"
+                "settings for {context} '{id}' must be a JSON object"
             )));
         }
     }
-
     Ok(())
 }
 
@@ -208,6 +278,18 @@ fn migrate_step(mut value: Value, from: u32) -> Result<Value, ConfigError> {
             }
             Ok(value)
         }
+        // Version 2 had no saved profiles. Add empty defaults and stamp version 3.
+        2 => {
+            let object = object_mut(&mut value)?;
+            object.insert("schema_version".into(), Value::from(3));
+            if !object.contains_key("profiles") {
+                object.insert("profiles".into(), Value::Object(Map::new()));
+            }
+            if !object.contains_key("active_profile") {
+                object.insert("active_profile".into(), Value::Null);
+            }
+            Ok(value)
+        }
         other => Err(ConfigError::Validation(format!(
             "no migration path from schema version {other}"
         ))),
@@ -264,6 +346,20 @@ mod tests {
     }
 
     #[test]
+    fn version_two_config_migrates_with_empty_profiles() {
+        let legacy = serde_json::json!({
+            "schema_version": 2,
+            "ui": { "theme": "light", "accent": [1, 2, 3], "favorites": [] },
+            "features": {}
+        });
+        let config = from_value(legacy).expect("version 2 should migrate");
+        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(config.ui.theme, ThemeMode::Light);
+        assert!(config.profiles.is_empty());
+        assert_eq!(config.active_profile, None);
+    }
+
+    #[test]
     fn ui_preferences_round_trip() {
         let mut config = AppConfig::default();
         config.ui.theme = ThemeMode::Light;
@@ -276,8 +372,50 @@ mod tests {
         let restored = from_value(parsed).expect("restore config");
 
         assert_eq!(restored, config);
-        assert!(text.contains("\"schema_version\": 2"));
+        assert!(text.contains("\"schema_version\": 3"));
         assert!(text.contains("\"theme\": \"light\""));
+    }
+
+    #[test]
+    fn profiles_round_trip_and_validate() {
+        let mut config = AppConfig::default();
+        config.profiles.insert(
+            "Focus".into(),
+            ProfileConfig {
+                features: BTreeMap::from([(
+                    "taskbar.appearance".into(),
+                    StoredFeatureConfig::new(true, serde_json::json!({ "opacity": 0.8 })),
+                )]),
+            },
+        );
+        config.active_profile = Some("Focus".into());
+
+        let text = to_json_string(&config).expect("serialize profile config");
+        let restored = from_value(serde_json::from_str(&text).expect("parse json"))
+            .expect("restore profile config");
+        assert_eq!(restored, config);
+    }
+
+    #[test]
+    fn invalid_profiles_are_rejected() {
+        let mut config = AppConfig::default();
+        config
+            .profiles
+            .insert("Bad/Name".into(), ProfileConfig::default());
+        assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
+
+        let mut config = AppConfig::default();
+        config.active_profile = Some("Missing".into());
+        assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
+
+        let mut config = AppConfig::default();
+        config.profiles.insert(
+            "Good".into(),
+            ProfileConfig {
+                features: BTreeMap::from([("Good ID!".into(), StoredFeatureConfig::default())]),
+            },
+        );
+        assert!(matches!(validate(&config), Err(ConfigError::Validation(_))));
     }
 
     #[test]

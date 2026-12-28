@@ -236,49 +236,70 @@ pub fn planned_features() -> Vec<FeatureMetadata> {
             "Move native notification banners to another screen corner.",
             ShellNotifications,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Native toast banners are placed by the shell toast presenter, which exposes no documented per-user position setting; moving them requires in-process shell hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "shell.notification_monitor",
             "Notification monitor",
             "Choose which monitor displays native notifications.",
             ShellNotifications,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Windows exposes no documented per-user setting to choose the notification monitor; changing it requires in-process shell hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "shell.notification_appearance",
             "Notification appearance",
             "Customise the appearance of native notification cards.",
             ShellNotifications,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Native notification cards are rendered by the shell and have no documented appearance setting; customising them requires in-process hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "shell.quick_settings",
             "Quick Settings buttons",
             "Customise the buttons shown in the native Quick Settings panel.",
             ShellNotifications,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Windows exposes no documented API or per-user value to reorder or replace Quick Settings buttons; editing the shell's opaque panel state is not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "shell.control_center",
             "Control Center",
             "Customise the layout of the native Control Center.",
             ShellNotifications,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "Windows 11 has no documented Control Center layout API; changing the notification centre requires in-process shell hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "shell.volume_overlay",
             "Volume overlay",
             "Customise the native volume flyout shown when volume changes.",
             ShellNotifications,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "The native volume flyout is rendered by the shell with no documented appearance setting; customising it requires in-process hooks that are not implemented in this build.".into(),
+        )),
         FeatureMetadata::planned(
             "shell.clock_calendar",
             "Clock and calendar",
             "Customise the appearance of the native clock and calendar flyout.",
             ShellNotifications,
             Automatic,
-        ),
+        )
+        .with_availability(Availability::Unsupported(
+            "The clock and calendar flyout is rendered by the shell with no documented appearance setting; customising it requires in-process hooks that are not implemented in this build.".into(),
+        )),
     ]
 }
 
@@ -346,5 +367,26 @@ mod tests {
             }
         }
         assert_eq!(backed, BACKED_IDS.len());
+    }
+
+    #[test]
+    fn shell_and_notification_features_have_specific_feasibility_reasons() {
+        let generic = Availability::not_implemented()
+            .reason()
+            .expect("generic reason")
+            .to_owned();
+        let shell_features: Vec<_> = planned_features()
+            .into_iter()
+            .filter(|feature| feature.category == Category::ShellNotifications)
+            .collect();
+        assert_eq!(shell_features.len(), 7);
+        for feature in shell_features {
+            let reason = feature
+                .availability
+                .reason()
+                .expect("shell feature must explain why it is unavailable");
+            assert_ne!(reason, generic, "{} needs a specific reason", feature.id);
+            assert!(reason.len() > 40, "{} reason is too vague", feature.id);
+        }
     }
 }

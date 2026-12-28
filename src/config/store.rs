@@ -403,6 +403,7 @@ mod tests {
             schema_version: CURRENT_SCHEMA_VERSION,
             ui: crate::config::UiConfig::default(),
             features,
+            ..AppConfig::default()
         }
     }
 
