@@ -22,7 +22,7 @@
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Omnimizo">
-          <Component Id="MainExecutable" Guid="*">
+          <Component Id="MainExecutable" Guid="B8E2C7F1-4D9A-4E63-9B25-7C1A8D3F0E42">
             <RegistryValue
                 Root="HKCU"
                 Key="Software\Omnimizo"
@@ -31,9 +31,18 @@
                 Value="1"
                 KeyPath="yes" />
             <File Id="OmnimizoExe" Source="$(var.StageDir)\omnimizo.exe" />
-            <File Id="ReadmeFile" Source="$(var.StageDir)\README.md" />
             <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
             <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+          </Component>
+          <Component Id="ReadmeComponent" Guid="D3F9A1C6-8E24-4B7A-A512-9E4C1B6D2F80">
+            <RegistryValue
+                Root="HKCU"
+                Key="Software\Omnimizo"
+                Name="Readme"
+                Type="integer"
+                Value="1"
+                KeyPath="yes" />
+            <File Id="ReadmeFile" Source="$(var.StageDir)\README.md" />
           </Component>
         </Directory>
       </Directory>
@@ -65,6 +74,7 @@
 
     <Feature Id="MainFeature" Title="Omnimizo" Level="1">
       <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="ReadmeComponent" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
   </Package>
