@@ -1342,6 +1342,9 @@ struct ClassFactory {
     vtbl: *const ClassFactoryVtbl,
 }
 
+// SAFETY: `ClassFactory` only stores an immutable pointer to the static `CLASS_FACTORY_VTBL`.
+unsafe impl Sync for ClassFactory {}
+
 static CLASS_FACTORY: ClassFactory = ClassFactory {
     vtbl: &CLASS_FACTORY_VTBL,
 };
