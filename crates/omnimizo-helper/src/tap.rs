@@ -13,12 +13,17 @@
 //! `10.0.26100.0` (`xamlOM.h`, `ocidl.h`, `objidl.h`, `windows.ui.xaml.h`,
 //! `windows.ui.core.h`).
 
-#![allow(unsafe_code, clippy::too_many_arguments, non_snake_case)]
+#![allow(
+    unsafe_code,
+    clippy::too_many_arguments,
+    clippy::upper_case_acronyms,
+    non_snake_case
+)]
 
 use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -64,9 +69,10 @@ const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: DWORD = 0x2;
 const CORE_DISPATCHER_PRIORITY_NORMAL: i32 = 0;
 const VISUAL_MUTATION_ADD: i32 = 0;
 
+/// COM GUID / CLSID / IID layout.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Guid {
+pub struct Guid {
     data1: u32,
     data2: u16,
     data3: u16,
@@ -412,7 +418,6 @@ enum TargetKind {
 
 #[derive(Clone, Copy, Debug)]
 struct TrackedTarget {
-    kind: TargetKind,
     original_opacity: Option<f64>,
 }
 
@@ -465,9 +470,8 @@ impl TreeState {
         }
         self.targets
             .retain(|handle, _| found.iter().any(|(h, _)| h == handle));
-        for &(handle, kind) in &found {
+        for &(handle, _kind) in &found {
             self.targets.entry(handle).or_insert(TrackedTarget {
-                kind,
                 original_opacity: None,
             });
         }
@@ -490,7 +494,6 @@ static LAST_STATUS: AtomicU32 = AtomicU32::new(0);
 static LAST_ELEMENTS: AtomicU32 = AtomicU32::new(0);
 static SHARED_ENABLED: AtomicU32 = AtomicU32::new(0);
 static SHARED_HIDE_STROKE: AtomicU32 = AtomicU32::new(1);
-static SHARED_REVISION: AtomicU64 = AtomicU64::new(0);
 static COM_PTRS: AtomicUsize = AtomicUsize::new(0);
 static WATCHER_THREAD: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock::new();
 static TREE_STATE: OnceLock<Mutex<TreeState>> = OnceLock::new();
@@ -719,7 +722,7 @@ fn apply_on_ui_thread(hide_fill: bool, hide_stroke: bool) {
     LAST_HRESULT.store(last_hr, Ordering::SeqCst);
 }
 
-fn dispatch_apply(hide_fill: bool, hide_stroke: bool, revision: u64) {
+fn dispatch_apply(hide_fill: bool, hide_stroke: bool) {
     let raw = COM_PTRS.load(Ordering::SeqCst);
     if raw == 0 {
         return;
@@ -732,7 +735,6 @@ fn dispatch_apply(hide_fill: bool, hide_stroke: bool, revision: u64) {
     let handler = DispatchedHandler::new(ApplyTask::Apply {
         hide_fill,
         hide_stroke,
-        revision,
     });
     // SAFETY: `dispatcher` is a live `ICoreDispatcher`; `handler` has refcount 1 and is
     // released below after `RunAsync` takes its own reference.
@@ -814,7 +816,7 @@ fn spawn_watcher() {
 
                 if shutdown || !host_process_alive(host_pid) {
                     SHARED_ENABLED.store(0, Ordering::SeqCst);
-                    dispatch_apply(false, false, rev);
+                    dispatch_apply(false, false);
                     thread::sleep(Duration::from_millis(120));
                     publish_status(shared.as_ref(), Some(rev));
                     break;
@@ -822,10 +824,9 @@ fn spawn_watcher() {
 
                 SHARED_ENABLED.store(u32::from(enabled), Ordering::SeqCst);
                 SHARED_HIDE_STROKE.store(u32::from(hide_stroke), Ordering::SeqCst);
-                SHARED_REVISION.store(rev, Ordering::SeqCst);
 
                 if rev != last_applied_rev || enabled {
-                    dispatch_apply(enabled, hide_stroke, rev);
+                    dispatch_apply(enabled, hide_stroke);
                     last_applied_rev = rev;
                     publish_status(shared.as_ref(), Some(rev));
                 } else {
@@ -853,11 +854,7 @@ fn spawn_watcher() {
 // ---------------------------------------------------------------------------
 
 enum ApplyTask {
-    Apply {
-        hide_fill: bool,
-        hide_stroke: bool,
-        revision: u64,
-    },
+    Apply { hide_fill: bool, hide_stroke: bool },
     Advise,
 }
 
@@ -946,7 +943,6 @@ unsafe extern "system" fn handler_invoke(this: *mut DispatchedHandler) -> HRESUL
         ApplyTask::Apply {
             hide_fill,
             hide_stroke,
-            revision: _,
         } => {
             apply_on_ui_thread(*hide_fill, *hide_stroke);
         }
@@ -1436,6 +1432,11 @@ fn self_dll_path() -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// Standard COM class factory export invoked by `InitializeXamlDiagnosticsEx`.
+///
+/// # Safety
+///
+/// `rclsid`, `riid`, and `ppv` must be either null or valid pointers following the COM
+/// `DllGetClassObject` contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllGetClassObject(
     rclsid: *const Guid,
@@ -1513,7 +1514,7 @@ pub extern "system" fn OmnimizoStartXamlTap(_param: *mut c_void) -> u32 {
     }
 
     // SAFETY: Export name is a NUL-terminated ASCII literal.
-    let proc = unsafe { GetProcAddress(xaml_mod, b"InitializeXamlDiagnosticsEx\0".as_ptr()) };
+    let proc = unsafe { GetProcAddress(xaml_mod, c"InitializeXamlDiagnosticsEx".as_ptr().cast()) };
     if proc.is_null() {
         LAST_HRESULT.store(E_FAIL, Ordering::SeqCst);
         LAST_STATUS.store(TapStatusCode::Error as u32, Ordering::SeqCst);
@@ -1559,7 +1560,7 @@ pub extern "system" fn OmnimizoStartXamlTap(_param: *mut c_void) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "system" fn OmnimizoStopXamlTap(_param: *mut c_void) -> u32 {
     SHARED_ENABLED.store(0, Ordering::SeqCst);
-    dispatch_apply(false, false, SHARED_REVISION.load(Ordering::SeqCst));
+    dispatch_apply(false, false);
     thread::sleep(Duration::from_millis(120));
     TAP_STOPPING.store(true, Ordering::SeqCst);
     if let Some(shared) = MappedShared::open()
